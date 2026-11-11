@@ -185,6 +185,18 @@ Mit Masken lernt `train.py` nur den Vordergrund (`--background random|black|whit
 
 Ausgabe: `summary.md`, `results.json` und Bildraster unter `bilder/` (RGB, Floater rot markiert, Tiefenstreuung, bei echten Kameras die Vorlage).
 
+### Gegenmaßnahme 1: Obergrenze der Dauer und festes μₜ (Branch `ghost-1-duration-cap`)
+
+`scripts/run_ghost1.sh` trainiert Varianten von `st0/noreg_s42` (Seilspringen, Test cam19 + cam40, ohne 4D-Regularisierung):
+- `--max-duration-frames` 0,4 / 0,7 / 1,0 / 1,5 / 3,0 bzw. ohne Obergrenze,
+- jeweils mit lernbarem μₜ oder mit festem μₜ (`--no-learn-times`).
+
+Danach wertet es alle fertigen Läufe mit `eval_person.py` (Frames 0–120) und `diag_floaters.py` (Frames 10, 60, 85, 110) aus. Fertige Läufe werden übersprungen.
+
+Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`):
+- **Festes μₜ:** Die zeitversetzten Kopien beim Springen verschwinden, mit und ohne Obergrenze (Gesamt-PSNR 26,5–26,65 dB gegenüber 25,23 dB).
+- **Nur Obergrenze, μₜ lernbar:** Das Ergebnis ist schlechter als ohne Obergrenze.
+
 ## Referenz: FreeTimeGsVanilla
 
 [FreeTimeGsVanilla](https://github.com/OpsiClear-4DGS/FreeTimeGsVanilla) (AGPL-3.0) dient nur als Referenz, die ausgeführt und gelesen wird. **Von dort wird kein Code übernommen.**
