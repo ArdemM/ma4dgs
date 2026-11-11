@@ -17,6 +17,17 @@ Aufruf:
         --data_factor 1 --result_dir <res> --disable_viewer --disable_video
     python scripts/diag_static_ref.py eval --scene <out> --gsplat-ckpt <res>/ckpts/ckpt_29999_rank0.pt \
         [--own ~/masterarbeit/results/4danyone/48Views_static_f10] [--crops cam18 cam40]
+
+Kontrolle mit konsistenten Bildern: `consistent` rendert den gsplat-Checkpoint aus allen Kameras
+und schreibt das Ergebnis als flat-Datensatz mit einem Frame (Kameras und Startpunkte aus
+--template). Die Ansichten stammen dann aus einem einzigen 3D-Modell, passen also exakt
+zusammen, bei gleicher Kameraanordnung. Darauf trainiert der eigene Trainer wie auf dem
+Original. `compare` stellt statische Läufe auf verschiedenen Datensätzen gegenüber (Kennzahlen
+pro Kamera, Bildausschnitte mit Beschriftung):
+    python scripts/diag_static_ref.py consistent --scene <out> --gsplat-ckpt <ckpt> \
+        --template ~/masterarbeit/data/4danyone/48Views_static_f10 --out <datensatz>
+    python scripts/diag_static_ref.py compare --pair original <out> <lauf_orig> \
+        --pair konsistent <datensatz_schwarz> <lauf_kons> --out <ordner> [--crops cam18 cam19 cam40]
 """
 
 import argparse
@@ -25,6 +36,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 import cv2
 import numpy as np
@@ -77,8 +89,12 @@ def metrics(pred: torch.Tensor, gt: torch.Tensor, mask, dilate: int) -> dict:
 
 
 @torch.no_grad()
-def render_gsplat(ckpt_path: Path, scene: Path, test_every: int):
-    """Rendert alle Kameras aus einem simple_trainer.py-Checkpoint. -> {cam: (bild, ist_test)}"""
+def render_gsplat(ckpt_path: Path, scene: Path, test_every: int, alphas: Optional[dict] = None):
+    """Rendert alle Kameras aus einem simple_trainer.py-Checkpoint. -> {cam: (bild, ist_test)}
+
+    Bild vor Schwarz (vormultipliziert). Mit alphas wird dort zusätzlich die Deckung [H, W, 1]
+    pro Kamera abgelegt.
+    """
     sys.path.insert(0, str(GSPLAT_EXAMPLES))
     from datasets.colmap import Parser
     from gsplat import rasterization
@@ -93,14 +109,46 @@ def render_gsplat(ckpt_path: Path, scene: Path, test_every: int):
         W, H = parser.imsize_dict[cid]
         c2w = torch.from_numpy(parser.camtoworlds[i]).float().cuda()
         K = torch.from_numpy(parser.Ks_dict[cid]).float().cuda()
-        img, _, _ = rasterization(
+        img, alpha, _ = rasterization(
             means=splats["means"], quats=splats["quats"], scales=torch.exp(splats["scales"]),
             opacities=torch.sigmoid(splats["opacities"]), colors=colors,
             viewmats=torch.linalg.inv(c2w)[None], Ks=K[None], width=W, height=H,
             sh_degree=sh_degree, near_plane=0.01, far_plane=1e10, packed=False,
         )
         out[Path(name).stem] = (img[0].clamp(0, 1), i % test_every == 0)
+        if alphas is not None:
+            alphas[Path(name).stem] = alpha[0].clamp(0, 1)
     return out, len(splats["means"])
+
+
+@torch.no_grad()
+def consistent(args):
+    scene, template, out = (Path(p).expanduser() for p in (args.scene, args.template, args.out))
+    alphas = {}
+    renders, n = render_gsplat(Path(args.gsplat_ckpt).expanduser(), scene, args.test_every, alphas)
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    # Kameras und Startpunkte wie in der Vorlage, damit sich nur die Bilder unterscheiden
+    # (ma4dgs/data.py liest die Kameras aus frame0/sparse)
+    for name in ("sparse", "frame0", "points"):
+        if (template / name).exists():
+            (out / name).symlink_to((template / name).resolve())
+    for cam, (img, _) in renders.items():
+        m = (alphas[cam] * 255).round()
+        # Farbe ohne Vormultiplikation: Bild · Maske + Hintergrund · (1 − Maske) in train.py
+        # ergibt so wieder den Render vor diesem Hintergrund
+        rgb = torch.where(m > 0, img / (m / 255).clamp(min=1 / 255), torch.zeros_like(img)).clamp(0, 1)
+        for kind, arr in (("images", cv2.cvtColor((rgb * 255).round().byte().cpu().numpy(), cv2.COLOR_RGB2BGR)),
+                          ("masks", m[..., 0].byte().cpu().numpy())):
+            (out / kind / cam).mkdir(parents=True)
+            cv2.imwrite(str(out / kind / cam / "00000.png"), arr)
+    (out / "meta.json").write_text(json.dumps(
+        {"gsplat_ckpt": str(Path(args.gsplat_ckpt).expanduser()), "scene": str(scene), "template": str(template),
+         "gaussians": n, "cameras": sorted(renders),
+         "note": "gsplat-Render aller Kameras, Bild ohne Vormultiplikation, Maske = Deckung (diag_static_ref.py)"},
+        indent=1))
+    print(f"done: {out} ({len(renders)} Kameras aus {n} Gaußschen)")
 
 
 @torch.no_grad()
@@ -142,14 +190,41 @@ def summarize(label: str, rows: list[dict]) -> None:
               f"{m['mae_person']:.2f}")
 
 
-def evaluate(args):
-    scene = Path(args.scene).expanduser()
+def load_scene(scene: Path):
+    """Bilder und Masken einer Ausgabe von prepare. -> Kameras, {cam: Bild}, {cam: Maske oder None}"""
     cams = sorted(p.stem for p in (scene / "images").glob("*.png"))
     gt = {c: torch.from_numpy(cv2.cvtColor(cv2.imread(str(scene / "images" / f"{c}.png")), cv2.COLOR_BGR2RGB))
           .cuda().float() / 255.0 for c in cams}
     # Szenen ohne masks/ (z. B. flame_steak frame0 als Vergleich mit echten Kameras): nur Vollbild
     masks = {c: cv2.imread(str(scene / "masks" / f"{c}.png"), cv2.IMREAD_GRAYSCALE) for c in cams} \
         if (scene / "masks").is_dir() else {c: None for c in cams}
+    return cams, gt, masks
+
+
+def save_row(path: Path, tiles: list, region: np.ndarray, top: float = 1.0, zoom: int = 1) -> None:
+    """Bilder [H, W, 3] nebeneinander, auf region (bool [H, W]) zugeschnitten, mit Beschriftung.
+
+    tiles: Liste (Beschriftung, Bild). top < 1 behält nur den oberen Anteil des Ausschnitts
+    (Kopf), zoom vergrößert ohne Interpolation.
+    """
+    ys, xs = np.nonzero(region)
+    y0, y1 = max(ys.min() - 20, 0), min(ys.max() + 20, region.shape[0])
+    x0, x1 = max(xs.min() - 20, 0), min(xs.max() + 20, region.shape[1])
+    y1 = y0 + int(round((y1 - y0) * top))
+    row = []
+    for label, t in tiles:
+        img = (t[y0:y1, x0:x1].cpu().numpy() * 255).round().astype(np.uint8)
+        img = np.repeat(np.repeat(img, zoom, 0), zoom, 1)
+        head = np.zeros((28, img.shape[1], 3), np.uint8)
+        cv2.putText(head, label, (4, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        row.append(np.concatenate([head, img], 0))
+        row.append(np.full((row[-1].shape[0], 4, 3), 128, np.uint8))  # Trennstreifen
+    cv2.imwrite(str(path), cv2.cvtColor(np.concatenate(row[:-1], 1), cv2.COLOR_RGB2BGR))
+
+
+def evaluate(args):
+    scene = Path(args.scene).expanduser()
+    cams, gt, masks = load_scene(scene)
 
     models = {}
     renders, n = render_gsplat(Path(args.gsplat_ckpt).expanduser(), scene, args.test_every)
@@ -182,14 +257,44 @@ def evaluate(args):
     for c in args.crops:
         if masks.get(c) is None:
             continue
-        ys, xs = np.nonzero(masks[c] > 127)
-        y0, y1 = max(ys.min() - 20, 0), min(ys.max() + 20, masks[c].shape[0])
-        x0, x1 = max(xs.min() - 20, 0), min(xs.max() + 20, masks[c].shape[1])
-        tiles = [gt[c]] + [renders[c][0] for renders, _ in models.values()]
-        row = torch.cat([t[y0:y1, x0:x1] for t in tiles], dim=1)
-        img = (row.cpu().numpy() * 255).round().astype(np.uint8)
-        cv2.imwrite(str(out_dir / f"crop_{c}_vorlage_{'_'.join(models)}.png"), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+        tiles = [("Vorlage", gt[c])] + [(label, renders[c][0]) for label, (renders, _) in models.items()]
+        save_row(out_dir / f"crop_{c}_vorlage_{'_'.join(models)}.png", tiles, masks[c] > 127)
     print(f"gespeichert: {out_dir / 'static_ref_metrics.json'}")
+
+
+def compare(args):
+    out = Path(args.out).expanduser()
+    out.mkdir(parents=True, exist_ok=True)
+    result = {"dilate": args.dilate, "region": args.region, "runs": {}}
+    tiles = {c: [] for c in args.crops}
+    regions = {c: [] for c in args.crops}
+    split = {}
+    # Gleicher Personenbereich für alle Läufe: Die Deckung eines gerenderten Datensatzes enthält
+    # auch schwarze, undurchsichtige Gaußsche (auf Schwarz trainiert, also unsichtbar), die den
+    # Bereich vergrößern und dort leicht zu treffen sind
+    region = load_scene(Path(args.region).expanduser())[2] if args.region else None
+    print("Lauf | Kameras | PSNR ganzes Bild | PSNR Person | MAE Person (0–255)")
+    for label, scene, own in args.pair:
+        cams, gt, masks = load_scene(Path(scene).expanduser())
+        masks = region or masks
+        renders, n = render_own(Path(own).expanduser())
+        rows = [{"cam": c, "split": "test" if renders[c][1] else "train",
+                 **metrics(renders[c][0], gt[c], masks[c], args.dilate)} for c in cams]
+        result["runs"][label] = {"scene": scene, "own": own, "num_gaussians": n, "per_cam": rows}
+        summarize(f"{label} ({n} GS)", rows)
+        for r in rows:
+            if r["cam"] in tiles:
+                split[r["cam"]] = r["split"]
+                tiles[r["cam"]] += [(f"Vorlage {label}", gt[r["cam"]]),
+                                    (f"eigen {label}: {r['psnr_person']:.1f} dB", renders[r["cam"]][0])]
+                regions[r["cam"]].append(masks[r["cam"]] > 127)
+    (out / "compare_metrics.json").write_text(json.dumps(result, indent=1))
+    # Ausschnitt um die Person (Vereinigung der Masken aller Datensätze) und vergrößerter Kopfbereich
+    for c in args.crops:
+        region = np.logical_or.reduce(regions[c])
+        save_row(out / f"vergleich_{c}_{split[c]}.png", tiles[c], region)
+        save_row(out / f"vergleich_{c}_{split[c]}_kopf.png", tiles[c], region, top=0.3, zoom=2)
+    print(f"gespeichert: {out}")
 
 
 def main():
@@ -206,8 +311,21 @@ def main():
     e.add_argument("--test-every", type=int, default=8, help="wie simple_trainer.py")
     e.add_argument("--dilate", type=int, default=5)
     e.add_argument("--crops", nargs="*", default=["cam18", "cam40"])
+    k = sub.add_parser("consistent")
+    k.add_argument("--scene", required=True, help="Ausgabe von prepare, auf der der Checkpoint trainiert wurde")
+    k.add_argument("--gsplat-ckpt", required=True)
+    k.add_argument("--template", required=True, help="flat-Datensatz mit einem Frame (sparse/, points/)")
+    k.add_argument("--out", required=True)
+    k.add_argument("--test-every", type=int, default=8)
+    c = sub.add_parser("compare")
+    c.add_argument("--pair", nargs=3, action="append", required=True, metavar=("LABEL", "SCENE", "OWN"),
+                   help="Beschriftung, Ausgabe von prepare (Referenzbilder), Ergebnisordner des eigenen Laufs")
+    c.add_argument("--out", required=True)
+    c.add_argument("--region", help="Ausgabe von prepare, deren Masken für alle Läufe den Personenbereich festlegen")
+    c.add_argument("--dilate", type=int, default=5)
+    c.add_argument("--crops", nargs="*", default=["cam18", "cam19", "cam40"])
     args = ap.parse_args()
-    prepare(args) if args.cmd == "prepare" else evaluate(args)
+    {"prepare": prepare, "eval": evaluate, "consistent": consistent, "compare": compare}[args.cmd](args)
 
 
 if __name__ == "__main__":

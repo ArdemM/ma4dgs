@@ -27,10 +27,11 @@ Alles, was von anderen stammt und hier verwendet wird:
 **Werkzeuge und Bibliotheken**
 - COLMAP (Kameraposen, Triangulation), ffmpeg (Frames aus Videos)
 - Hugging Face transformers, timm, kornia, einops (nur zum Laden und Ausführen von BiRefNet)
-- PyTorch, torchmetrics (PSNR, SSIM, LPIPS mit den Netzgewichten von R. Zhang et al., CVPR 2018), viser und nerfview (Viewer), tyro, OpenCV, imageio, scikit-learn, pycolmap, NumPy, PyYAML, tqdm
+- PyTorch, torchmetrics (PSNR, SSIM, LPIPS mit den Netzgewichten von R. Zhang et al., CVPR 2018), viser und nerfview (Viewer), tyro, OpenCV, imageio, scikit-learn, SciPy, pycolmap, NumPy, PyYAML, tqdm
+- Farbskala „Turbo“ (A. Mikhailov, Google, 2019) für Diagnosebilder, über OpenCV (`COLORMAP_TURBO`) bzw. nerfview
 
 **Methoden für generierte Ansichten** (`scripts/prepare_4danyone.py`)
-- **Visual Hull / Space Carving**: A. Laurentini, *The Visual Hull Concept for Silhouette-Based Image Understanding*, IEEE TPAMI 1994. Eigene Umsetzung zur Initialisierung pro Frame. `scripts/diag_silhouettes.py` nutzt dieselbe Umsetzung, um die Silhouetten-Konsistenz zu prüfen (Hull aus allen Kameras außer einer).
+- **Visual Hull / Space Carving**: A. Laurentini, *The Visual Hull Concept for Silhouette-Based Image Understanding*, IEEE TPAMI 1994. Eigene Umsetzung zur Initialisierung pro Frame. `scripts/diag_silhouettes.py` nutzt dieselbe Umsetzung, um die Silhouetten-Konsistenz zu prüfen (Hull aus allen Kameras außer einer). `scripts/diag_floaters.py` nutzt sie als Bezug für Floater (Abstand der Gaußschen vom Hull, Euklidische Distanztransformation aus SciPy `scipy.ndimage.distance_transform_edt`).
 - **3D-Skelett aus 4DAnyone** (Skelett-Prior, `ma4dgs/skeleton.py`): Die Punkte (`conditioning/keypoints_3d.npy`) erzeugt 4DAnyone, hier werden sie nur gelesen. Dahinter stehen **GVHMR** (Z. Shen et al., *World-Grounded Human Motion Recovery via Gravity-View Coordinates*, SIGGRAPH Asia 2024), das aus dem Eingabevideo eine **SMPL-X**-Sequenz schätzt (G. Pavlakos et al., *Expressive Body Capture: 3D Hands, Face, and Body from a Single Image*, CVPR 2019), und ein Regressor von 4DAnyone auf die 70 Punkte des **Goliath**-Schemas (R. Khirodkar et al., *Sapiens2*, ICLR 2026). Die Liste der Knochen in `ma4dgs/skeleton.py` folgt den Verbindungen, die 4DAnyone für sein Goliath40-Skelett zeichnet (`fdanyone/skeleton/keypoints.py`), ohne Fingerglieder, plus Hals–Nase und Augen-Querverbindung. Geschwindigkeitsfeld, Konfidenz und Regularisierung sind eigene Erweiterung.
 
 **Methoden und Modelle der Diagnose zur zeitlichen Konsistenz** (`scripts/diag_input_consistency.py`)
@@ -172,8 +173,17 @@ Mit Masken lernt `train.py` nur den Vordergrund (`--background random|black|whit
 
 ### Diagnose Grundschärfe: Daten oder Trainer?
 
-- `scripts/diag_static_ref.py prepare` schreibt einen Frame einer 4DAnyone-Szene als gewöhnliche COLMAP-Szene mit schwarz hinterlegten Bildern, die gsplat `simple_trainer.py` unverändert trainiert. `eval` vergleicht danach den Personenbereich-PSNR von Trainings- und Testkameras für den gsplat-Checkpoint und optional einen statischen Lauf des eigenen Trainers.
+- `scripts/diag_static_ref.py prepare` schreibt einen Frame einer 4DAnyone-Szene als gewöhnliche COLMAP-Szene mit schwarz hinterlegten Bildern, die gsplat `simple_trainer.py` unverändert trainiert. `eval` vergleicht danach den Personenbereich-PSNR von Trainings- und Testkameras für den gsplat-Checkpoint und optional einen statischen Lauf des eigenen Trainers. `consistent` rendert den gsplat-Checkpoint aus allen Kameras als Datensatz mit exakt passenden Ansichten (Kontrolle mit gleicher Kameraanordnung). `compare --region` stellt statische Läufe auf verschiedenen Datensätzen mit demselben Personenbereich gegenüber und schreibt beschriftete Bildausschnitte.
 - `scripts/diag_silhouettes.py <szene> --frames 10 60 --res 128 256 512` prüft ohne Training, ob Posen und Masken der Kameras zusammenpassen: Für jede Kamera wird der Visual Hull aus allen anderen berechnet und mit ihrer Maske verglichen (Deckung, Saumbreite in Pixeln, bester Bildversatz). Mehrere `--res` trennen Diskretisierung von echter Inkonsistenz.
+
+### Floater-Diagnose
+
+`scripts/diag_floaters.py <result_dir> ... --frames 10 60 --out <ordner>` misst ohne Training, wie viel Deckung eines Modells nicht zur Person gehört und woher sie kommt. Bezug ist der Visual Hull des Frames aus allen Masken, großzügig gerechnet (Masken um 3 px erweitert, 2 Kameras dürfen widersprechen). Pro Lauf und Frame:
+- 3D: Abstand jeder aktiven Gaußschen vom Hull in cm, Anteil der effektiven Opazität je Abstandsklasse, Kennwerte je Klasse (Dauer, |v|, |t − μₜ|, Opazität, Größe).
+- Bild: Renderings aus allen Kameras und aus 80 Zwischenansichten (Azimut zwischen den Kameras, Höhe zwischen den Ringen). Gemessen werden der sichtbare Anteil von Gaußschen außerhalb des Hulls (komponiert, also mit Verdeckung), die Deckung außerhalb der projizierten Hull-Silhouette bzw. der Maske, halbtransparente Pixel und die Tiefenstreuung pro Pixel.
+- Zeit (nur 4D-Läufe mit `skeleton/`): Anteil der sichtbaren Deckung von Gaußschen mit |t − μₜ| > 1 bzw. 3 Frames und deren Fehlplatzierung |(v_Skelett − v)·(t − μₜ)| gegenüber dem Skelett (`ma4dgs/skeleton.py`).
+
+Ausgabe: `summary.md`, `results.json` und Bildraster unter `bilder/` (RGB, Floater rot markiert, Tiefenstreuung, bei echten Kameras die Vorlage).
 
 ## Referenz: FreeTimeGsVanilla
 
