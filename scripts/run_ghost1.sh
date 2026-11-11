@@ -12,6 +12,10 @@
 # über > 1 Frame stark zurückgeht). pf_noreg unterscheidet sich zusätzlich durch festes μₜ:
 #   cap07f / cap10f / cap15f   dieselben Obergrenzen mit --no-learn-times (μₜ fest am Init-Frame)
 #   cap04                      0,4 Frames wie pf_noreg, aber μₜ lernbar
+# Ergebnis der zweiten Runde: Mit festem μₜ sind alle Obergrenzen besser als noreg und pf_noreg, cap04 ist
+# deutlich schlechter. Der Gewinn kommt also vom festen μₜ. Dritte Runde: Braucht es die Obergrenze?
+#   cap30f                     3,0 Frames, μₜ fest
+#   nocapf                     keine Obergrenze, μₜ fest
 #
 # Danach Auswertung aller fertigen Läufe und der Referenzen noreg_s42 und pf_noreg:
 #   eval_person.py über alle 121 Frames  -> <lauf>/stats/person_metrics.json, Übersicht eval_person.txt
@@ -35,8 +39,10 @@ declare -A RUNS=(
   [cap10f]="--max-duration-frames 1.0 --no-learn-times"
   [cap15f]="--max-duration-frames 1.5 --no-learn-times"
   [cap04]="--max-duration-frames 0.4"
+  [cap30f]="--max-duration-frames 3.0 --no-learn-times"
+  [nocapf]="--no-learn-times"
 )
-ALL=(cap07 cap10 cap15 cap07f cap10f cap15f cap04)
+ALL=(cap07 cap10 cap15 cap07f cap10f cap15f cap04 cap30f nocapf)
 ORDER=("${ALL[@]}")
 [ $# -gt 0 ] && ORDER=("$@")
 
