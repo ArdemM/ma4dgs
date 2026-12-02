@@ -207,6 +207,11 @@ Der Wert stammt aus der 4DGS-Rekonstruktion von 4DAnyone: `time_lr` 1,6e-4 s pro
 
 `scripts/run_ansatzB1.sh` trainiert zwei Varianten von `st0/noreg_s42`: `tlr33` (3,3e-5) und `tlr1e4` (1e-4). Ausgewertet wird zusammen mit den anderen Bausteinen über `results/4danyone/ansatzB/run_all.sh`, das außerhalb des Repos liegt.
 
+Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`). Vergleich: `noreg_s42` 25,23 dB / LPIPS 0,109, festes μₜ (`nocapf`) 26,65 / 0,078.
+- `tlr33` erreicht 26,63 / 0,078, `tlr1e4` 26,56 / 0,081. In der Sprungphase (Person, Frames 50–70) kommen beide auf 19,14 bzw. 19,09 dB (nocapf 19,16, noreg 17,27).
+- Floater liegen bei höchstens 0,14 %, das Bild zeigt keine zeitversetzten Kopien.
+- Mit der Lernrate von 4DAnyone bleibt μₜ praktisch fest. Das stützt den Befund aus Gegenmaßnahme 1: Bei 1e-3 wandert μₜ, und daraus entstehen die Kopien. Gegenüber festem μₜ bringt die kleine Lernrate keinen Gewinn.
+
 ## Referenz: FreeTimeGsVanilla
 
 [FreeTimeGsVanilla](https://github.com/OpsiClear-4DGS/FreeTimeGsVanilla) (AGPL-3.0) dient nur als Referenz, die ausgeführt und gelesen wird. **Von dort wird kein Code übernommen.**
