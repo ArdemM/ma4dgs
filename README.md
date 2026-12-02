@@ -209,7 +209,7 @@ Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`):
 
 Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`). Vergleich: `noreg_s42` 25,23 dB / LPIPS 0,109, festes μₜ (`nocapf`) 26,65 / 0,078.
 - `zadam` erreicht 26,33 / 0,099, in der Sprungphase (Person, Frames 50–70) 18,57 dB (noreg 17,27, nocapf 19,16).
-- Floater liegen bei 0,14–0,25 % statt 1,4–2,9 %, das Bild zeigt keine zeitversetzten Kopien. Es ist aber gleichmäßig weicher als mit festem μₜ.
+- Floater liegen bei 0,14–0,25 % statt 1,4–2,9 %, im Ganzkörperbild sind keine deutlichen Kopien zu sehen. Das Bild ist aber gleichmäßig weicher als mit festem μₜ, und im Kopfausschnitt (Frame 60) bleibt eine schwache Doppelkontur am Profil.
 - Nebeneffekt: Pro Relokation werden nur etwa 160 statt 2.600 Gaußsche verschoben, und die mittlere Opazität ist niedriger (0,20 statt 0,29). Vermutung, nicht geprüft: Ohne Gradient sinkt die Opazität ungenutzter Gaußscher nicht mehr. Sie gelten dann seltener als tot und bleiben halbtransparent im Modell.
 - Kosten: Laufzeit +84 % (16 statt 8,5 min), torch-Speicher 1,5 statt 1,0 GB.
 
