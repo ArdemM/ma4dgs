@@ -209,6 +209,11 @@ Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`):
 - `b4`: B = 4, 30.000 Schritte
 - `b1x4`: Kontrolle mit B = 1 und 120.000 Schritten, also gleich vielen Bildern. Die Zeitpläne für Relokation und SH-Grad sind pro Bild wie bei `b4`.
 
+Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`). Vergleich: `noreg_s42` 25,23 dB / LPIPS 0,109, Sprungphase 17,27 dB; festes μₜ (`nocapf`) 26,65 / 0,078, Sprungphase 19,16 dB.
+- `b4` erreicht 26,08 / 0,090, in der Sprungphase 18,12 dB. Das ist besser als noreg, aber schlechter als festes μₜ, und braucht etwa die 3-fache Rechenzeit (25 statt 8,5 min). Im Bild sind die Kopien schwächer, aber noch vorhanden.
+- `b1x4` sieht gleich viele Bilder, aber eins pro Schritt: 25,37 / 0,104, Sprungphase 17,52 dB. Das ist kaum besser als noreg. Mehr Bilder allein (69 statt 5,4 Besuche pro Bild bei 4DAnyone) erklären den Unterschied also nicht.
+- Vorbehalt: In `b1x4` macht μₜ 120.000 statt 30.000 Adam-Schritte. Der Vergleich trennt also nicht, ob `b4` wegen des Mittelns über 4 Bilder besser ist oder weil μₜ weniger Schritte macht.
+
 ## Referenz: FreeTimeGsVanilla
 
 [FreeTimeGsVanilla](https://github.com/OpsiClear-4DGS/FreeTimeGsVanilla) (AGPL-3.0) dient nur als Referenz, die ausgeführt und gelesen wird. **Von dort wird kein Code übernommen.**
