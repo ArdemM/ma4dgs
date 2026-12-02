@@ -211,6 +211,11 @@ Kriterium und Schwelle 0,05 stammen aus 4DAnyone (`densification.py`). Dort werd
 - `tprune`: S = 0,05
 - `tprune_cull`: zusätzlich `--temporal-cull 0.05` wie bei 4DAnyone
 
+Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`). Vergleich: `noreg_s42` 25,23 dB / LPIPS 0,109.
+- `tprune` erreicht 25,17 / 0,109, `tprune_cull` 25,25 / 0,109. Das ist kein Unterschied zu noreg, die Kopien im Bild bleiben unverändert.
+- Grund: Das Kriterium trifft pro Relokation nur etwa 200 Gaußsche. Die zeitversetzten Kopien sind nicht zeitlich unbrauchbar: Sie haben an trainierten Frames Gewicht, nur am falschen Ort.
+- Bei 4DAnyone räumt das Kriterium nach der Densifizierung auf. Die gibt es bei uns nicht.
+
 ## Referenz: FreeTimeGsVanilla
 
 [FreeTimeGsVanilla](https://github.com/OpsiClear-4DGS/FreeTimeGsVanilla) (AGPL-3.0) dient nur als Referenz, die ausgeführt und gelesen wird. **Von dort wird kein Code übernommen.**
