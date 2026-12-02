@@ -22,6 +22,8 @@ Alles, was von anderen stammt und hier verwendet wird:
   - Rasterisierer, SH-Auswertung und PLY-Export werden aus `gsplat` importiert, COLMAP-Parser und Hilfsfunktionen (`knn`, `rgb_to_sh`, `set_random_seed`, `transform_points`, `focus_point_fn`, `viewmatrix`) unverändert aus `gsplat/examples` (`datasets/`, `utils.py`).
   - `gsplat/examples/simple_trainer.py` wird für `scripts/diag_static_ref.py` unverändert als Referenz-3DGS ausgeführt (Strategien `default` und `mcmc`). Zur Auswertung lädt das Skript dessen Checkpoint mit dem COLMAP-Parser aus `gsplat/examples` und rendert mit `gsplat.rasterization`.
 - **FreeTimeGsVanilla (AGPL-3.0)**, [OpsiClear-4DGS/FreeTimeGsVanilla](https://github.com/OpsiClear-4DGS/FreeTimeGsVanilla): nur als Referenz ausgeführt und gelesen (`scripts/run_vanilla_ref.sh`), kein Code übernommen. Das Datenlayout (`images/camXX/`, `points/`) folgt seinem Format, damit beide dieselben Daten lesen.
+- **4DGS-Rekonstruktion von 4DAnyone (Apache-2.0)**, [ant-research/4DAnyone](https://github.com/ant-research/4DAnyone), Commit `9a3b3ca`, Ordner `fdanyone/reconstruction/`. Die Methode dort ist 4DGS nach Z. Yang et al., *Real-time Photorealistic Dynamic Scene Representation and Rendering with 4D Gaussian Splatting*, ICLR 2024. Nur gelesen, kein Code kopiert. Übernommen als Ansatz B, je ein Baustein pro Branch `ansatzB-*`. Auf diesem Branch:
+  - Kriterium für zeitlich unbrauchbare Gaußsche, Schwelle 0,05 und Begrenzung von μₜ (`densification.py:77–108` und `175`, `settings.py`). Eigene Umsetzung in `ma4dgs/model.py` (`temporally_useless`) und `ma4dgs/relocation.py`. Dort werden solche Gaußsche gelöscht, hier bei der Relokation verschoben (eigene Anpassung an das feste Budget).
 - **BiRefNet (MIT)**, P. Zheng et al., *Bilateral Reference for High-Resolution Dichotomous Image Segmentation*, CAAI AIR 2024. Modell [`ZhengPeng7/BiRefNet`](https://huggingface.co/ZhengPeng7/BiRefNet), Revision `e2bf8e4` (dieselbe wie in 4DAnyone). `scripts/prepare_4danyone.py` lädt es über Hugging Face transformers (der Modellcode kommt per `trust_remote_code` aus dem Modell-Repository) und berechnet damit die Vordergrundmasken.
 
 **Werkzeuge und Bibliotheken**
@@ -196,6 +198,18 @@ Danach wertet es alle fertigen Läufe mit `eval_person.py` (Frames 0–120) und 
 Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`):
 - **Festes μₜ:** Die zeitversetzten Kopien beim Springen verschwinden, mit und ohne Obergrenze (Gesamt-PSNR 26,5–26,65 dB gegenüber 25,23 dB).
 - **Nur Obergrenze, μₜ lernbar:** Das Ergebnis ist schlechter als ohne Obergrenze.
+
+### Ansatz B, Baustein 4: zeitlich unbrauchbare Gaußsche (Branch `ansatzB-4-temporal-prune`)
+
+`--reloc-temporal S` erweitert die Relokation (`ma4dgs/model.py`: `temporally_useless`, `ma4dgs/relocation.py`):
+- Zusätzlich gelten Gaußsche als tot, deren σ(t) am trainierten Frame vor und nach μₜ jeweils unter S liegt oder deren σ(t) · Opazität dort jeweils unter 1e-4 liegt.
+- Danach wird μₜ auf [erster Frame − 1, letzter Frame + 1] begrenzt.
+
+Kriterium und Schwelle 0,05 stammen aus 4DAnyone (`densification.py`). Dort werden solche Gaußsche gelöscht. Hier werden sie wegen des festen Budgets verschoben.
+
+`scripts/run_ansatzB4.sh` trainiert zwei Läufe:
+- `tprune`: S = 0,05
+- `tprune_cull`: zusätzlich `--temporal-cull 0.05` wie bei 4DAnyone
 
 ## Referenz: FreeTimeGsVanilla
 

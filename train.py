@@ -19,6 +19,11 @@
 #   --frame-start 45 --num-frames 31   nur ein Zeitfenster trainieren (Zeit auf die ganze Sequenz normiert)
 #   --max-duration-frames 0.4          Dauer s nach oben begrenzen (in Frames)
 #   --no-learn-times                   μₜ fest auf den Frame der Initialisierung
+# Ansatz B, Baustein 4 (Branch ansatzB-4-temporal-prune), Kriterium aus der 4DGS-Rekonstruktion
+# von 4DAnyone (ant-research/4DAnyone, Apache-2.0, Commit 9a3b3ca,
+# fdanyone/reconstruction/densification.py:77–108 und 175; dort Löschen statt Relokation):
+#   --reloc-temporal 0.05              zeitlich unbrauchbare Gaußsche bei der Relokation als tot
+#                                      behandeln, μₜ danach auf [−1, F] Frames begrenzen
 #
 # Aufruf:
 #   python train.py --data-dir ~/masterarbeit/data/n3dv/flame_steak_50f \
@@ -45,7 +50,13 @@ from torchmetrics.image import PeakSignalNoiseRatio, StructuralSimilarityIndexMe
 from torchmetrics.image.lpip import LearnedPerceptualImagePatchSimilarity
 
 from ma4dgs.data import MultiViewVideo
-from ma4dgs.model import gaussians_at, init_from_frames, knn_velocities, temporal_opacity
+from ma4dgs.model import (
+    gaussians_at,
+    init_from_frames,
+    knn_velocities,
+    temporal_opacity,
+    temporally_useless,
+)
 from ma4dgs.relocation import Relocator
 from ma4dgs.skeleton import SkeletonPrior
 from datasets.traj import focus_point_fn, viewmatrix  # gsplat/examples
@@ -131,6 +142,12 @@ class Config:
     reloc_min_opacity: float = 5e-3
     reloc_lambda_grad: float = 0.5
     reloc_lambda_opa: float = 0.5
+    # Ansatz B4 (aus 4DAnyone): Bei jeder Relokation zählen zusätzlich Gaußsche als tot, deren
+    # σ(t) am trainierten Frame vor und nach μₜ jeweils unter diesem Wert liegt (oder
+    # σ(t)·Opazität < 1e-4), ma4dgs.model.temporally_useless. Danach wird μₜ auf
+    # [erster Frame − 1, letzter Frame + 1] begrenzt. 0 = aus. 4DAnyone: 0,05. Wirkt nur mit
+    # --relocate und nur im Relokations-Zeitplan (4DAnyone löscht bis zum Ende).
+    reloc_temporal: float = 0.0
 
     # Rendering-Loss (Gl. 5): λ_img·L_img + λ_ssim·(1 − SSIM) + λ_perc·LPIPS
     img_loss: Literal["l1", "l2"] = "l1"
@@ -194,6 +211,10 @@ class Runner:
             self.init_duration = cfg.init_duration
         # Geschwindigkeit pro normierter Zeiteinheit -> cm pro Frame
         self.v_to_cm = 100.0 / (self.data.frames_per_unit * self.data.meter)
+        # Zeiten der trainierten Frames und Grenzen für μₜ (Ansatz B4)
+        self.frame_times = torch.tensor(self.data.times, dtype=torch.float32, device=self.device)
+        self.time_min = float(self.data.times[0]) - 1.0 / self.data.frames_per_unit
+        self.time_max = float(self.data.times[-1]) + 1.0 / self.data.frames_per_unit
         self.log_s_max = (
             math.log(cfg.max_duration_frames / self.data.frames_per_unit)
             if cfg.max_duration_frames > 0
@@ -412,8 +433,18 @@ class Runner:
                 and cfg.reloc_start <= step + 1 <= cfg.reloc_stop
                 and (step + 1) % cfg.reloc_every == 0
             ):
-                n_reloc = self.relocator.step(self.splats, self.optimizers)
+                extra_dead = None
+                if cfg.reloc_temporal > 0:
+                    # Ansatz B4: zeitlich unbrauchbare Gaußsche zusätzlich verschieben
+                    extra_dead = temporally_useless(self.splats, self.frame_times, cfg.reloc_temporal)
+                    self.writer.add_scalar("gauss/temporal_useless", int(extra_dead.sum()), step)
+                n_reloc = self.relocator.step(self.splats, self.optimizers, extra_dead=extra_dead)
                 self.writer.add_scalar("gauss/relocated", n_reloc, step)
+                if cfg.reloc_temporal > 0:
+                    # μₜ auf [erster Frame − 1, letzter Frame + 1] begrenzen (wie 4DAnyone
+                    # densification.py:175 nach jeder Änderung; dort asymmetrisch −1 / +2 Frames)
+                    with torch.no_grad():
+                        self.splats["times"].clamp_(self.time_min, self.time_max)
 
             if step % cfg.tb_every == 0:
                 pbar.set_description(f"loss={loss.item():.3f} sh={sh_degree} sichtbar={int(mask.sum())}")

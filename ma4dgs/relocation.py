@@ -20,7 +20,7 @@ Aufbau angelehnt an gsplat/strategy/ops.py (relocate), Apache-2.0.
 """
 
 import math
-from typing import Dict
+from typing import Dict, Optional
 
 import torch
 from torch import Tensor
@@ -69,10 +69,21 @@ class Relocator:
         return self.lambda_grad * g + self.lambda_opa * opa
 
     @torch.no_grad()
-    def step(self, splats, optimizers: Dict[str, torch.optim.Optimizer]) -> int:
-        """Tote Gaußsche verschieben, Akkumulatoren zurücksetzen. Rückgabe: Anzahl."""
+    def step(
+        self,
+        splats,
+        optimizers: Dict[str, torch.optim.Optimizer],
+        extra_dead: Optional[Tensor] = None,
+    ) -> int:
+        """Tote Gaußsche verschieben, Akkumulatoren zurücksetzen. Rückgabe: Anzahl.
+
+        extra_dead: optional weitere Gaußsche [N] (bool), die unabhängig von ihrer Opazität
+        als tot gelten (Ansatz B4: zeitlich unbrauchbar, ma4dgs.model.temporally_useless).
+        """
         opa = torch.sigmoid(splats["opacities"])
         dead = opa <= self.min_opacity
+        if extra_dead is not None:
+            dead = dead | extra_dead
         n = int(dead.sum())
         if n > 0 and n < len(dead):
             dead_idx = dead.nonzero(as_tuple=True)[0]
