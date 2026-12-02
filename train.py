@@ -19,6 +19,10 @@
 #   --frame-start 45 --num-frames 31   nur ein Zeitfenster trainieren (Zeit auf die ganze Sequenz normiert)
 #   --max-duration-frames 0.4          Dauer s nach oben begrenzen (in Frames)
 #   --no-learn-times                   μₜ fest auf den Frame der Initialisierung
+# Ansatz B, Baustein 2 (Branch ansatzB-2-batch-time), übernommen aus der 4DGS-Rekonstruktion
+# von 4DAnyone (ant-research/4DAnyone, Apache-2.0, Commit 9a3b3ca,
+# fdanyone/reconstruction/train.py:224–243 und loader.py:8–22; dort Batch 4):
+#   --batch-size 4                     mehrere zufällige Bilder (Kamera, Frame) pro Schritt
 #
 # Aufruf:
 #   python train.py --data-dir ~/masterarbeit/data/n3dv/flame_steak_50f \
@@ -72,6 +76,11 @@ class Config:
     max_steps: int = 30_000
     eval_steps: List[int] = field(default_factory=lambda: [7_000, 30_000])
     seed: int = 42
+    # Bilder pro Schritt (Ansatz B2, aus 4DAnyone: dort 4). Je ein zufälliges Paar
+    # (Kamera, Frame), ohne Zurücklegen innerhalb des Schritts, also meist verschiedene
+    # Zeitpunkte. Loss = Mittel über die Bilder (wie 4DAnyone, Lernraten unverändert).
+    # 1 = bisheriges Verhalten (gleiche Zufallszahlen wie vorher).
+    batch_size: int = 1
 
     # Initialisierung: Punktwolke jedes keyframe_step-ten Frames, μₜ = Zeit des Frames
     keyframe_step: int = 1
@@ -326,6 +335,56 @@ class Runner:
             pixels = pixels * m + bg * (1.0 - m)
         return pixels, m
 
+    def image_loss(self, cam: int, frame: int, sh_degree: int, step: int):
+        """Loss eines Trainingsbilds (Kamera cam, Frame frame).
+
+        Rückgabe: Gesamtloss (mit Gradient), Einzelterme (ohne Gradient, für TensorBoard),
+        Render-Infos und zeitliche Maske [N]. Inhalt unverändert aus der früheren
+        Trainingsschleife ausgelagert (Ansatz B2), damit mehrere Bilder pro Schritt gehen.
+        """
+        cfg = self.cfg
+        t = float(self.data.times[frame])
+        bg = self.background(train=True)
+        pixels, fg = self.target(cam, frame, bg)  # [1, H, W, 3], [1, H, W, 1] / None
+        colors, alphas, info, mask = self.render(cam, t, sh_degree, bg=bg)
+        if self.relocator is not None:
+            info["means2d"].retain_grad()
+
+        terms = {}
+        if cfg.img_loss == "l1":
+            imgloss = l1_loss(colors, pixels).mean()
+        else:
+            imgloss = torch.nn.functional.mse_loss(colors, pixels)
+        ssimloss = ssim_loss(colors.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2))
+        terms["imgloss"], terms["ssimloss"] = imgloss.detach(), ssimloss.detach()
+        loss = cfg.lambda_img * imgloss + cfg.lambda_ssim * ssimloss
+        if cfg.lambda_perc > 0:
+            lpipsloss = self.lpips(
+                colors.clamp(0, 1).permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2)
+            )
+            loss = loss + cfg.lambda_perc * lpipsloss
+        if cfg.lambda_mask > 0:
+            maskloss = (alphas - fg).abs().mean()
+            terms["maskloss"] = maskloss.detach()
+            loss = loss + cfg.lambda_mask * maskloss
+        if cfg.lambda_reg > 0 and step < cfg.reg_until:
+            # Gl. 6: Basis-Opazität, gewichtet mit sg[σ(t)], gemittelt über alle N
+            temp = temporal_opacity(self.splats, t).detach()
+            regloss = (torch.sigmoid(self.splats["opacities"]) * temp).mean()
+            terms["regloss"] = regloss.detach()
+            loss = loss + cfg.lambda_reg * regloss
+        if cfg.lambda_skel > 0:
+            v = self.splats["velocities"][mask]
+            with torch.no_grad():
+                x = self.splats["means"][mask] + v * (t - self.splats["times"][mask])
+                v_skel, conf = self.skeleton.query(x, t)
+                w = conf * temporal_opacity(self.splats, t)[mask]
+            diff = (v - v_skel).norm(dim=-1) * self.v_to_cm
+            skelloss = (w * diff).sum() / w.sum().clamp_min(1e-8)
+            terms["skelloss_cm"] = skelloss.detach()
+            loss = loss + cfg.lambda_skel * skelloss
+        return loss, terms, info, mask
+
     def train(self) -> None:
         cfg = self.cfg
         with open(self.result_dir / "cfg.yml", "w") as f:
@@ -347,57 +406,31 @@ class Runner:
         visible_sum = 0
         pbar = tqdm.tqdm(range(max_steps), mininterval=10)
         for step in pbar:
-            cam, frame = items[rng.integers(len(items))]
-            t = float(self.data.times[frame])
-            bg = self.background(train=True)
-            pixels, fg = self.target(cam, frame, bg)  # [1, H, W, 3], [1, H, W, 1] / None
-
             if cfg.velocities_lr_final is not None and "velocities" in self.optimizers:
                 p = step / max_steps
                 lr = cfg.velocities_lr ** (1 - p) * cfg.velocities_lr_final**p
                 self.optimizers["velocities"].param_groups[0]["lr"] = lr
 
             sh_degree = min(step // cfg.sh_degree_interval, cfg.sh_degree)
-            colors, alphas, info, mask = self.render(cam, t, sh_degree, bg=bg)
-            visible_sum += int(mask.sum())
-            if self.relocator is not None:
-                info["means2d"].retain_grad()
-
-            if cfg.img_loss == "l1":
-                imgloss = l1_loss(colors, pixels).mean()
+            # Ansatz B2: batch_size Bilder pro Schritt. Jedes Bild wird einzeln gerendert und
+            # sein Loss / batch_size sofort zurückgerechnet. Die Gradienten summieren sich zum
+            # Gradienten des Mittels (4DAnyone rechnet dasselbe Mittel mit einem backward()).
+            # Bei batch_size 1 dieselbe Zufallszahl wie vorher (rng.integers).
+            if cfg.batch_size == 1:
+                picks = [rng.integers(len(items))]
             else:
-                imgloss = torch.nn.functional.mse_loss(colors, pixels)
-            ssimloss = ssim_loss(colors.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2))
-            loss = cfg.lambda_img * imgloss + cfg.lambda_ssim * ssimloss
-            if cfg.lambda_perc > 0:
-                lpipsloss = self.lpips(
-                    colors.clamp(0, 1).permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2)
-                )
-                loss = loss + cfg.lambda_perc * lpipsloss
-            maskloss = None
-            if cfg.lambda_mask > 0:
-                maskloss = (alphas - fg).abs().mean()
-                loss = loss + cfg.lambda_mask * maskloss
-            regloss = None
-            if cfg.lambda_reg > 0 and step < cfg.reg_until:
-                # Gl. 6: Basis-Opazität, gewichtet mit sg[σ(t)], gemittelt über alle N
-                temp = temporal_opacity(self.splats, t).detach()
-                regloss = (torch.sigmoid(self.splats["opacities"]) * temp).mean()
-                loss = loss + cfg.lambda_reg * regloss
-            skelloss = None
-            if cfg.lambda_skel > 0:
-                v = self.splats["velocities"][mask]
-                with torch.no_grad():
-                    x = self.splats["means"][mask] + v * (t - self.splats["times"][mask])
-                    v_skel, conf = self.skeleton.query(x, t)
-                    w = conf * temporal_opacity(self.splats, t)[mask]
-                diff = (v - v_skel).norm(dim=-1) * self.v_to_cm
-                skelloss = (w * diff).sum() / w.sum().clamp_min(1e-8)
-                loss = loss + cfg.lambda_skel * skelloss
-            loss.backward()
-
-            if self.relocator is not None:
-                self.relocator.accumulate(info, mask)
+                picks = rng.choice(len(items), size=cfg.batch_size, replace=False)
+            logs = defaultdict(float)  # Mittel der Loss-Terme über den Batch (für TensorBoard)
+            for pick in picks:
+                cam, frame = items[pick]
+                loss, terms, info, mask = self.image_loss(cam, frame, sh_degree, step)
+                (loss / cfg.batch_size).backward()
+                visible_sum += int(mask.sum())
+                if self.relocator is not None:
+                    self.relocator.accumulate(info, mask)
+                logs["loss"] = logs["loss"] + loss.detach() / cfg.batch_size
+                for k, v in terms.items():
+                    logs[k] = logs[k] + v / cfg.batch_size
 
             for opt in self.optimizers.values():
                 opt.step()
@@ -416,17 +449,10 @@ class Runner:
                 self.writer.add_scalar("gauss/relocated", n_reloc, step)
 
             if step % cfg.tb_every == 0:
-                pbar.set_description(f"loss={loss.item():.3f} sh={sh_degree} sichtbar={int(mask.sum())}")
+                pbar.set_description(f"loss={float(logs['loss']):.3f} sh={sh_degree} sichtbar={int(mask.sum())}")
                 w = self.writer
-                w.add_scalar("train/loss", loss.item(), step)
-                w.add_scalar("train/imgloss", imgloss.item(), step)
-                w.add_scalar("train/ssimloss", ssimloss.item(), step)
-                if regloss is not None:
-                    w.add_scalar("train/regloss", regloss.item(), step)
-                if maskloss is not None:
-                    w.add_scalar("train/maskloss", maskloss.item(), step)
-                if skelloss is not None:
-                    w.add_scalar("train/skelloss_cm", skelloss.item(), step)
+                for k, v in logs.items():
+                    w.add_scalar(f"train/{k}", float(v), step)
                 if "velocities" in self.optimizers:
                     w.add_scalar("train/velocities_lr", self.optimizers["velocities"].param_groups[0]["lr"], step)
                 w.add_scalar("train/visible_GS", int(mask.sum()), step)
@@ -447,7 +473,9 @@ class Runner:
                     "train_time_s": train_time,
                     "mem_peak_GB": torch.cuda.max_memory_allocated() / 1024**3,
                     "num_GS": len(self.splats["means"]),
-                    "visible_GS_mean": visible_sum / (step + 1),
+                    # pro gerendertem Trainingsbild
+                    "visible_GS_mean": visible_sum / ((step + 1) * cfg.batch_size),
+                    "images_seen": (step + 1) * cfg.batch_size,
                 }
                 print(stats)
                 with open(self.result_dir / "stats" / f"train_step{step + 1:05d}.json", "w") as f:
