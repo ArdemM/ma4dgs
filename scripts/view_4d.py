@@ -134,6 +134,11 @@ def main() -> None:
     @torch.no_grad()
     def render_fn(camera_state: CameraState, rts: RenderTabState) -> np.ndarray:
         W, H = (rts.render_width, rts.render_height) if rts.preview_render else (rts.viewer_width, rts.viewer_height)
+        # Ein Browser-Tab ohne Fläche (z. B. im Hintergrund) fordert 0 Pixel an. gsplat bricht dann mit
+        # SIGFPE ab (Division durch 0) und beendet den ganzen Viewer (beobachtet am 02.12.2026).
+        if W < 1 or H < 1:
+            print(f"Bildgröße {W}×{H} angefordert, leeres Bild zurückgegeben", flush=True)
+            return np.zeros((max(H, 1), max(W, 1), 3), dtype=np.float32)
         c2w = torch.from_numpy(camera_state.c2w).float().to(device)
         K = torch.from_numpy(camera_state.get_K((W, H))).float().to(device)
         t = state["frame"] / max(F - 1, 1)
