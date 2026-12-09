@@ -158,6 +158,8 @@ Frames (ffmpeg), Masken (BiRefNet), Punktwolke pro Frame als Visual Hull aus Mas
 Die Welt wird dabei von y-oben auf z-oben gedreht: Mit exakt +y als Oben-Richtung spiegelt `similarity_from_cameras` aus gsplat/examples die Szene, statt sie zu drehen.
 Mit Masken lernt `train.py` nur den Vordergrund (`--background random|black|white`, `--lambda-mask`); `run_4danyone.sh` setzt das zusammen mit dem vollen Modell, `--test-cams` ohne Wert (alle Kameras trainieren) und `--traj-mode orbit`.
 
+**Standard von `run_4danyone.sh` seit 2026-12-09:** festes μₜ und keine 4D-Regularisierung (`--lambda-reg 0 --no-learn-times`). Das ist die Konfiguration von `ghost1/nocapf`, dem besten 4D-Lauf auf dem Seilspringen (je ein Lauf, siehe `EXPERIMENTS.md` und Abschnitt „Gegenmaßnahme 1“ unten). Bis einschließlich Commit `5f5de47` waren μₜ lernbar und die Regularisierung 1e-2; diesen alten Standard gibt `--lambda-reg 1e-2 --learn-times` zurück (spätere Argumente überschreiben frühere). `run_stage0.sh` und `run_ghost1.sh` übergeben ihn ausdrücklich, damit ihre Läufe reproduzierbar bleiben.
+
 ### Skelett-Prior (eigene Erweiterung, Branch `fast-motion-skeleton`)
 
 4DAnyone rendert seine Skelett-Videos aus 3D-Punkten (`keypoints_3d.npy`), die es in einem versteckten Arbeitsordner neben der Ausgabe ablegt: `.<clip>.scratch-XXXXXXXX/conditioning/`. Er wird normalerweise am Ende gelöscht und bleibt nur stehen, wenn das Aufräumen scheitert. Liegt dieser `conditioning/`-Ordner in der 4DAnyone-Ausgabe (`--src`), übernimmt `prepare_4danyone.py` die Punkte nach `skeleton/` (Schritt 5; mit `--skip-frames --skip-masks --skip-hull` auch nachträglich).

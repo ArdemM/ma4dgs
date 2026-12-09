@@ -4,6 +4,8 @@ Ein Eintrag pro Lauf. Commit = `git rev-parse --short HEAD` zum Zeitpunkt des La
 
 **Hinweis zu den 4DAnyone-Läufen (ab 2026-10-14):** PSNR/SSIM werden über das ganze Bild mit schwarzem Hintergrund gemessen. Die Person bedeckt nur etwa 12–15 % der Pixel, das hebt die Werte um etwa 8–9 dB. Nur Vergleiche zwischen diesen Läufen sind aussagekräftig, nicht der Vergleich mit Literaturwerten. Die Auswertung bleibt bewusst unverändert, damit alle Läufe vergleichbar sind.
 
+**Hinweis zu `run_4danyone.sh` (ab 2026-12-09):** Bei allen Einträgen bis einschließlich Commit `5f5de47` heißt „`run_4danyone.sh`“ bzw. „Standard“: μₜ lernbar, 4D-Regularisierung 1e-2. Seit dem folgenden Commit startet das Skript mit `--lambda-reg 0 --no-learn-times` (Konfiguration von `nocapf`). Wer einen alten Lauf nachrechnen will, ergänzt `--lambda-reg 1e-2 --learn-times`; `run_stage0.sh` und `run_ghost1.sh` tun das selbst.
+
 | Datum | Commit | Szene | Methode / Konfiguration | Schritte | PSNR | SSIM | LPIPS | Zeit | VRAM | Notizen |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 2026-10-07 | afd6b7f | flame_steak, nur Frame 0 (21 Ansichten, 1352×1014) | gsplat simple_trainer mcmc, data_factor 1 (Plausibilitätstest Posen) | 7000 | 30.01 | 0.925 | 0.161 | 92 s | 0.3 GB | 3 Testansichten (test_every=8), 85k Gaußsche |
