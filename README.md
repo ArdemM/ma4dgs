@@ -167,7 +167,7 @@ Mit Masken lernt `train.py` nur den Vordergrund (`--background random|black|whit
 
 ### Diagnosen zur schnellen Bewegung (Stufe 0)
 
-- `train.py --frame-start 45 --num-frames 31` trainiert nur ein Zeitfenster. Die Zeit bleibt auf die ganze Sequenz normiert, Lernraten, Dauern und Geschwindigkeiten bedeuten also dasselbe wie im vollen Lauf. Die Auswertung schreibt die Frame-Nummern der Sequenz.
+- `train.py --frame-start 45 --num-frames 31` trainiert nur ein Zeitfenster. Die Zeit bleibt auf die ganze Sequenz normiert, Lernraten, Dauern und Geschwindigkeiten bedeuten also dasselbe wie im vollen Lauf. Die Auswertung schreibt die Frame-Nummern der Sequenz. Der Viewer (`scripts/view_4d.py`) rechnet die Zeit seit 2026-12-09 genauso (gemeinsame Funktion `ma4dgs.data.time_window`) und zeigt am Regler die Frame-Nummern der Sequenz, bei diesem Beispiel also 45–75. Vorher war die Zeit bei Fensterläufen falsch: Am Rand des Fensters war das Bild fast leer.
 - `--max-duration-frames 0.4 --no-learn-times` erzwingt einen Pro-Frame-Modus: Die Dauer wird nach jedem Schritt auf 0,4 Frames begrenzt, μₜ bleibt am Frame der Initialisierung.
 - `scripts/run_stage0.sh` startet alle Läufe von Stufe 0 (Seeds, Zeitfenster, Pro-Frame-Modus) nach `~/masterarbeit/results/4danyone/st0/`.
 - `scripts/diag_input_consistency.py` misst die zeitliche Konsistenz der Eingabevideos (Warp-Residuum mit RAFT-Fluss, Schärfe, Farbe pro Frame) und vergleicht mit dem echten Quellvideo (`conditioning/source.mkv`).
