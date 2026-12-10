@@ -1,6 +1,6 @@
 # ma4dgs
 
-4D Gaussian Splatting für dynamische Multi-View-Szenen, Masterarbeit. Eigene Implementierung der Methode aus dem Paper *FreeTimeGS* auf Basis von [gsplat](https://github.com/nerfstudio-project/gsplat) 1.6.0.
+4D Gaussian Splatting für dynamische Multi-View-Szenen. Eigene Implementierung der Methode aus dem Paper *FreeTimeGS* auf Basis von [gsplat](https://github.com/nerfstudio-project/gsplat) 1.6.0.
 
 gsplat bleibt unverändert als Bibliothek in `~/masterarbeit/gsplat`; eigener Code liegt nur hier.
 
