@@ -23,6 +23,7 @@ Alles, was von anderen stammt und hier verwendet wird:
   - `gsplat/examples/simple_trainer.py` wird für `scripts/diag_static_ref.py` unverändert als Referenz-3DGS ausgeführt (Strategien `default` und `mcmc`). Zur Auswertung lädt das Skript dessen Checkpoint mit dem COLMAP-Parser aus `gsplat/examples` und rendert mit `gsplat.rasterization`.
 - **FreeTimeGsVanilla (AGPL-3.0)**, [OpsiClear-4DGS/FreeTimeGsVanilla](https://github.com/OpsiClear-4DGS/FreeTimeGsVanilla): nur als Referenz ausgeführt und gelesen (`scripts/run_vanilla_ref.sh`), kein Code übernommen. Das Datenlayout (`images/camXX/`, `points/`) folgt seinem Format, damit beide dieselben Daten lesen.
 - **4DGS-Rekonstruktion von 4DAnyone (Apache-2.0)**, [ant-research/4DAnyone](https://github.com/ant-research/4DAnyone), Commit `9a3b3ca`, Ordner `fdanyone/reconstruction/`. Die Methode dort ist 4DGS nach Z. Yang et al., *Real-time Photorealistic Dynamic Scene Representation and Rendering with 4D Gaussian Splatting*, ICLR 2024. Nur gelesen, kein Code kopiert. Übernommen als Ansatz B, je ein Baustein pro Branch `ansatzB-*`. Auf diesem Branch:
+  - Lernrate für μₜ (`settings.py`: `time_lr` 1,6e-4 s, konstant), umgerechnet auf normierte Zeit in `scripts/run_ansatzB1.sh`.
   - Kriterium für zeitlich unbrauchbare Gaußsche, Schwelle 0,05 und Begrenzung von μₜ (`densification.py:77–108` und `175`, `settings.py`). Eigene Umsetzung in `ma4dgs/model.py` (`temporally_useless`) und `ma4dgs/relocation.py`. Dort werden solche Gaußsche gelöscht, hier bei der Relokation verschoben (eigene Anpassung an das feste Budget).
   - Adam, das Elemente mit Gradient 0 nicht verändert (`optimizer.py:24–48`, `cuda/adam.cuh`). Der Kernel ist dort laut `docs/THIRD_PARTY_NOTICES.md` aus **EasyVolcap** angepasst (`easyvolcap/utils/src/fused_adam.cu`, Commit `9e5ef5e`, MIT, 3D Vision Group, Zhejiang University). Eigene Umsetzung in PyTorch in `ma4dgs/optim.py`.
 - **BiRefNet (MIT)**, P. Zheng et al., *Bilateral Reference for High-Resolution Dichotomous Image Segmentation*, CAAI AIR 2024. Modell [`ZhengPeng7/BiRefNet`](https://huggingface.co/ZhengPeng7/BiRefNet), Revision `e2bf8e4` (dieselbe wie in 4DAnyone). `scripts/prepare_4danyone.py` lädt es über Hugging Face transformers (der Modellcode kommt per `trust_remote_code` aus dem Modell-Repository) und berechnet damit die Vordergrundmasken.
@@ -221,6 +222,18 @@ Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`):
 - **Festes μₜ:** Die zeitversetzten Kopien beim Springen verschwinden, mit und ohne Obergrenze (Gesamt-PSNR 26,5–26,65 dB gegenüber 25,23 dB).
 - **Nur Obergrenze, μₜ lernbar:** Das Ergebnis ist schlechter als ohne Obergrenze.
 
+### Ansatz B, Baustein 1: kleinere Lernrate für μₜ (Branch `ansatzB-1-time-lr`)
+
+Der Wert stammt aus der 4DGS-Rekonstruktion von 4DAnyone: `time_lr` 1,6e-4 s pro Schritt, konstant.
+- Unsere Zeit ist normiert, 120 Frame-Abstände entsprechen 1. Bei 25 fps sind das 3,3e-5 statt bisher 1e-3.
+- Neuer Code ist nicht nötig, `--times-lr` gibt es schon.
+
+`scripts/run_ansatzB1.sh` trainiert zwei Varianten von `st0/noreg_s42`: `tlr33` (3,3e-5) und `tlr1e4` (1e-4). Ausgewertet wird zusammen mit den anderen Bausteinen über `results/4danyone/ansatzB/run_all.sh`, das außerhalb des Repos liegt.
+
+Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`). Vergleich: `noreg_s42` 25,23 dB / LPIPS 0,109, festes μₜ (`nocapf`) 26,65 / 0,078.
+- `tlr33` erreicht 26,63 / 0,078, `tlr1e4` 26,56 / 0,081. In der Sprungphase (Person, Frames 50–70) kommen beide auf 19,14 bzw. 19,09 dB (nocapf 19,16, noreg 17,27).
+- Floater liegen bei höchstens 0,14 %, das Bild zeigt keine zeitversetzten Kopien.
+- Mit der Lernrate von 4DAnyone bleibt μₜ praktisch fest. Das stützt den Befund aus Gegenmaßnahme 1: Bei 1e-3 wandert μₜ, und daraus entstehen die Kopien. Gegenüber festem μₜ bringt die kleine Lernrate keinen Gewinn.
 ### Ansatz B, Baustein 4: zeitlich unbrauchbare Gaußsche (Branch `ansatzB-4-temporal-prune`)
 
 `--reloc-temporal S` erweitert die Relokation (`ma4dgs/model.py`: `temporally_useless`, `ma4dgs/relocation.py`):
