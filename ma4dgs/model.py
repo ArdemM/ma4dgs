@@ -110,6 +110,41 @@ def temporal_opacity(splats: Dict[str, Tensor], t: float) -> Tensor:
     return torch.exp(-0.5 * (dt / s) ** 2)
 
 
+@torch.no_grad()
+def temporally_useless(
+    splats: Dict[str, Tensor],
+    frame_times: Tensor,
+    threshold: float,
+    discard_opacity: float = 1e-4,
+) -> Tensor:
+    """Gaußsche, die keinen trainierten Frame nennenswert erreichen (Ansatz B, Baustein 4).
+
+    Kriterium aus der 4DGS-Rekonstruktion von 4DAnyone (ant-research/4DAnyone, Apache-2.0,
+    Commit 9a3b3ca, fdanyone/reconstruction/densification.py:77–86, dort mit
+    marginal_threshold 0,05 und discard_opacity 1e-4): σ(t) wird am trainierten Frame direkt
+    vor und direkt nach μₜ ausgewertet. Unbrauchbar ist eine Gaußsche, wenn beide Werte unter
+    threshold liegen oder beide Werte · Opazität unter discard_opacity.
+
+    Eigene Umsetzung. Abweichung: Beide Nachbarframes werden auf die trainierten Frames
+    begrenzt (bei 4DAnyone nur der vordere nach unten und der hintere nach oben).
+    frame_times: normierte Zeiten der trainierten Frames, aufsteigend, gleicher Abstand.
+    Rückgabe: Maske [N] (bool).
+    """
+    F = len(frame_times)
+    mu = splats["times"].squeeze(-1)
+    s = torch.exp(splats["durations"]).squeeze(-1)
+    step = (frame_times[1] - frame_times[0]) if F > 1 else frame_times.new_tensor(1.0)
+    k = torch.floor((mu - frame_times[0]) / step).long()
+    before = frame_times[k.clamp(0, F - 1)]
+    after = frame_times[(k + 1).clamp(0, F - 1)]
+    w_before = torch.exp(-0.5 * ((before - mu) / s) ** 2)
+    w_after = torch.exp(-0.5 * ((after - mu) / s) ** 2)
+    opa = torch.sigmoid(splats["opacities"])
+    weak = (w_before < threshold) & (w_after < threshold)
+    faint = (w_before * opa < discard_opacity) & (w_after * opa < discard_opacity)
+    return weak | faint
+
+
 def gaussians_at(
     splats: Dict[str, Tensor], t: float, cull_threshold: float = 1e-3
 ) -> Tuple[Dict[str, Tensor], Tensor]:
