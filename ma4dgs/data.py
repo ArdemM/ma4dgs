@@ -5,6 +5,7 @@
     <szene>/frame0/                  images/camXX.png + sparse -> ../sparse
     <szene>/points/                  Punktwolken pro Frame (scripts/triangulate_frames.py)
     <szene>/masks/camXX/NNNNN.png    optional: Vordergrundmasken 0–255 (scripts/prepare_4danyone.py)
+    <szene>/skeleton/                optional: 3D-Skelett pro Frame (scripts/prepare_4danyone.py)
 
 Die Kameras stehen still, deshalb werden Posen und Intrinsics einmal mit dem
 COLMAP-Parser aus gsplat/examples auf frame0/ gelesen (inkl. Normalisierung
@@ -13,11 +14,12 @@ ursprünglichen COLMAP-Koordinaten und werden mit derselben Transformation
 normalisiert.
 """
 
+import json
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import List, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -33,6 +35,25 @@ from datasets.colmap import Parser  # noqa: E402
 from datasets.normalize import transform_points  # noqa: E402
 
 
+def time_window(available: int, num_frames: int = -1, frame_start: Optional[int] = None) -> Tuple[int, int, int]:
+    """Zeitfenster und Zeitnormierung, gemeinsam für Training (MultiViewVideo) und Viewer.
+
+    frame_start = None lädt die ersten num_frames Frames und normiert die Zeit auf sie. Mit
+    frame_start werden die Frames frame_start … frame_start + num_frames − 1 geladen, die Zeit
+    bleibt aber auf die ganze Sequenz normiert, damit Lernraten, Dauern und Geschwindigkeiten
+    dieselbe Bedeutung haben wie im vollen Lauf.
+
+    Rückgabe (erster Frame, Anzahl Frames F, Frame-Abstände pro normierter Zeiteinheit).
+    Frame i der Sequenz liegt bei t = i / frames_per_unit.
+    """
+    start = frame_start or 0
+    remaining = available - start
+    assert remaining > 0, f"frame_start {start} ≥ {available} Frames"
+    F = remaining if num_frames <= 0 else min(num_frames, remaining)
+    frames_per_unit = max((F if frame_start is None else available) - 1, 1)
+    return start, F, frames_per_unit
+
+
 class MultiViewVideo:
     def __init__(
         self,
@@ -41,6 +62,7 @@ class MultiViewVideo:
         num_frames: int = -1,
         normalize: bool = True,
         workers: int = 16,
+        frame_start: Optional[int] = None,
     ):
         self.scene_dir = Path(scene_dir).expanduser()
         parser = Parser(
@@ -63,10 +85,12 @@ class MultiViewVideo:
         self.scene_scale = float(parser.scene_scale)
 
         available = len(list((self.scene_dir / "images" / self.cam_names[0]).glob("*.png")))
-        self.num_frames = available if num_frames <= 0 else min(num_frames, available)
-        # Normierte Zeit t ∈ [0, 1], erster Frame 0, letzter Frame 1
+        # Zeitfenster (siehe time_window). Lokale Indizes 0 … F − 1, Dateinummer = frame_start + Index.
+        # frames_per_unit: Frame-Abstände pro normierter Zeiteinheit (Umrechnung Zeit ↔ Frames)
+        self.frame_start, self.num_frames, self.frames_per_unit = time_window(available, num_frames, frame_start)
         F = self.num_frames
-        self.times = np.linspace(0.0, 1.0, F) if F > 1 else np.zeros(1)
+        # Normierte Zeit, erster Frame der Sequenz 0, letzter 1
+        self.times = (self.frame_start + np.arange(F)) / self.frames_per_unit
 
         unknown = set(test_cams) - set(self.cam_names)
         assert not unknown, f"Unbekannte Testkameras: {unknown}"
@@ -80,7 +104,7 @@ class MultiViewVideo:
         self.masks = self._load_images(workers, "masks") if (self.scene_dir / "masks").is_dir() else None
 
     def image_path(self, cam: int, frame: int, kind: str = "images") -> Path:
-        return self.scene_dir / kind / self.cam_names[cam] / f"{frame:05d}.png"
+        return self.scene_dir / kind / self.cam_names[cam] / f"{self.frame_start + frame:05d}.png"
 
     def _load_images(self, workers: int, kind: str = "images") -> torch.Tensor:
         """Alle Bilder (bzw. Masken) einmal dekodieren und im Hauptspeicher halten (uint8)."""
@@ -109,19 +133,32 @@ class MultiViewVideo:
 
         Rückgabe: Punkte [M, 3] float32, Farben [M, 3] float32 in [0, 1].
         """
+        frame += self.frame_start
         pts = np.load(self.scene_dir / "points" / f"points3d_frame{frame:06d}.npy")
         rgb = np.load(self.scene_dir / "points" / f"colors_frame{frame:06d}.npy")
         pts = transform_points(self.transform, pts.astype(np.float64)).astype(np.float32)
         return pts, (rgb.astype(np.float32) / 255.0)
 
-    def frame_velocities(self, frame: int) -> np.ndarray:
-        """Startgeschwindigkeit [M, 3] eines Frames (scripts/estimate_velocities.py),
-        in das normalisierte Weltkoordinatensystem gedreht und skaliert (nur der
-        lineare Teil der Ähnlichkeitstransformation, keine Verschiebung)."""
-        path = self.scene_dir / "points" / f"velocities_frame{frame:06d}.npy"
-        assert path.exists(), f"{path} fehlt: scripts/estimate_velocities.py ausführen"
-        vel = np.load(path).astype(np.float64)
-        return (vel @ self.transform[:3, :3].T).astype(np.float32)
+    @property
+    def meter(self) -> float:
+        """Länge von 1 m (bzw. 1 Einheit der COLMAP-Koordinaten) nach der Normalisierung."""
+        return float(np.linalg.norm(self.transform[:3, 0]))
+
+    def skeleton(self) -> Tuple[np.ndarray, List[str]]:
+        """3D-Skelett im normalisierten Weltkoordinatensystem.
+
+        Rückgabe: Punkte [F, K, 3] float32, Punktnamen [K] (Goliath, aus 4DAnyone).
+        """
+        d = self.scene_dir / "skeleton"
+        assert (d / "keypoints3d.npy").exists(), (
+            f"{d}/keypoints3d.npy fehlt: scripts/prepare_4danyone.py mit conditioning/ der 4DAnyone-Ausgabe"
+        )
+        kp = np.load(d / "keypoints3d.npy").astype(np.float64)[self.frame_start : self.frame_start + self.num_frames]
+        assert len(kp) == self.num_frames, f"Skelett hat {len(kp)} Frames, Szene {self.num_frames}"
+        names = json.loads((d / "keypoint_names.json").read_text())
+        F, K, _ = kp.shape
+        kp = transform_points(self.transform, kp.reshape(-1, 3)).reshape(F, K, 3)
+        return kp.astype(np.float32), names
 
     def keyframes(self, step: int) -> List[int]:
         return list(range(0, self.num_frames, step))

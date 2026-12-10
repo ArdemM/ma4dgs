@@ -1,6 +1,6 @@
 # ma4dgs
 
-4D Gaussian Splatting für dynamische Multi-View-Szenen, Masterarbeit. Eigene Implementierung der Methode aus dem Paper *FreeTimeGS* auf Basis von [gsplat](https://github.com/nerfstudio-project/gsplat) 1.6.0.
+4D Gaussian Splatting für dynamische Multi-View-Szenen. Eigene Implementierung der Methode aus dem Paper *FreeTimeGS* auf Basis von [gsplat](https://github.com/nerfstudio-project/gsplat) 1.6.0.
 
 gsplat bleibt unverändert als Bibliothek in `~/masterarbeit/gsplat`; eigener Code liegt nur hier.
 
@@ -18,7 +18,9 @@ Alles, was von anderen stammt und hier verwendet wird:
 - **gsplat (Apache-2.0)**, [nerfstudio-project/gsplat](https://github.com/nerfstudio-project/gsplat) 1.6.0:
   - `train.py` ist an `gsplat/examples/simple_trainer.py` angelehnt, der Lizenzhinweis steht im Dateikopf.
   - `ma4dgs/relocation.py` ist an `gsplat/strategy/ops.py` (`relocate`) angelehnt.
-  - Rasterisierer, SH-Auswertung und PLY-Export werden aus `gsplat` importiert, COLMAP-Parser und Hilfsfunktionen (`knn`, `rgb_to_sh`, `set_random_seed`) unverändert aus `gsplat/examples` (`datasets/`, `utils.py`).
+  - Die Render-Funktion in `scripts/view_4d.py` folgt im Aufbau `gsplat/examples/simple_viewer.py` (Bildgröße und Kamera aus nerfview `CameraState`).
+  - Rasterisierer, SH-Auswertung und PLY-Export werden aus `gsplat` importiert, COLMAP-Parser und Hilfsfunktionen (`knn`, `rgb_to_sh`, `set_random_seed`, `transform_points`, `focus_point_fn`, `viewmatrix`) unverändert aus `gsplat/examples` (`datasets/`, `utils.py`).
+  - `gsplat/examples/simple_trainer.py` wird für `scripts/diag_static_ref.py` unverändert als Referenz-3DGS ausgeführt (Strategien `default` und `mcmc`). Zur Auswertung lädt das Skript dessen Checkpoint mit dem COLMAP-Parser aus `gsplat/examples` und rendert mit `gsplat.rasterization`.
 - **FreeTimeGsVanilla (AGPL-3.0)**, [OpsiClear-4DGS/FreeTimeGsVanilla](https://github.com/OpsiClear-4DGS/FreeTimeGsVanilla): nur als Referenz ausgeführt und gelesen (`scripts/run_vanilla_ref.sh`), kein Code übernommen. Das Datenlayout (`images/camXX/`, `points/`) folgt seinem Format, damit beide dieselben Daten lesen.
 - **BiRefNet (MIT)**, P. Zheng et al., *Bilateral Reference for High-Resolution Dichotomous Image Segmentation*, CAAI AIR 2024. Modell [`ZhengPeng7/BiRefNet`](https://huggingface.co/ZhengPeng7/BiRefNet), Revision `e2bf8e4` (dieselbe wie in 4DAnyone). `scripts/prepare_4danyone.py` lädt es über Hugging Face transformers (der Modellcode kommt per `trust_remote_code` aus dem Modell-Repository) und berechnet damit die Vordergrundmasken.
 - **RAFT (BSD-3, torchvision)**, Z. Teed und J. Deng, *RAFT: Recurrent All-Pairs Field Transforms for Optical Flow*, ECCV 2020. `scripts/estimate_velocities.py` nutzt `torchvision.models.optical_flow.raft_large` mit den vortrainierten Gewichten `Raft_Large_Weights.DEFAULT` (C_T_SKHT_V2) für den 2D-Fluss zwischen aufeinanderfolgenden Frames; die Umrechnung in 3D-Geschwindigkeiten pro Punkt ist eigener Code.
@@ -26,14 +28,23 @@ Alles, was von anderen stammt und hier verwendet wird:
 **Werkzeuge und Bibliotheken**
 - COLMAP (Kameraposen, Triangulation), ffmpeg (Frames aus Videos)
 - Hugging Face transformers, timm, kornia, einops (nur zum Laden und Ausführen von BiRefNet)
-- PyTorch, torchmetrics (PSNR, SSIM, LPIPS mit den Netzgewichten von R. Zhang et al., CVPR 2018), viser und nerfview (Viewer), tyro, OpenCV, imageio, scikit-learn, pycolmap, NumPy, PyYAML, tqdm
+- PyTorch, torchmetrics (PSNR, SSIM, LPIPS mit den Netzgewichten von R. Zhang et al., CVPR 2018), viser und nerfview (Viewer), tyro, OpenCV, imageio, scikit-learn, SciPy, pycolmap, NumPy, PyYAML, tqdm
+- Farbskala „Turbo“ (A. Mikhailov, Google, 2019) für Diagnosebilder, über OpenCV (`COLORMAP_TURBO`) bzw. nerfview
 
 **Methoden für generierte Ansichten** (`scripts/prepare_4danyone.py`)
-- **Visual Hull / Space Carving**: A. Laurentini, *The Visual Hull Concept for Silhouette-Based Image Understanding*, IEEE TPAMI 1994. Eigene Umsetzung zur Initialisierung pro Frame.
+- **Visual Hull / Space Carving**: A. Laurentini, *The Visual Hull Concept for Silhouette-Based Image Understanding*, IEEE TPAMI 1994. Eigene Umsetzung zur Initialisierung pro Frame. `scripts/diag_silhouettes.py` nutzt dieselbe Umsetzung, um die Silhouetten-Konsistenz zu prüfen (Hull aus allen Kameras außer einer). `scripts/diag_floaters.py` nutzt sie als Bezug für Floater (Abstand der Gaußschen vom Hull, Euklidische Distanztransformation aus SciPy `scipy.ndimage.distance_transform_edt`).
+- **3D-Skelett aus 4DAnyone** (Skelett-Prior, `ma4dgs/skeleton.py`): Die Punkte (`conditioning/keypoints_3d.npy`) erzeugt 4DAnyone, hier werden sie nur gelesen. Dahinter stehen **GVHMR** (Z. Shen et al., *World-Grounded Human Motion Recovery via Gravity-View Coordinates*, SIGGRAPH Asia 2024), das aus dem Eingabevideo eine **SMPL-X**-Sequenz schätzt (G. Pavlakos et al., *Expressive Body Capture: 3D Hands, Face, and Body from a Single Image*, CVPR 2019), und ein Regressor von 4DAnyone auf die 70 Punkte des **Goliath**-Schemas (R. Khirodkar et al., *Sapiens2*, ICLR 2026). Die Liste der Knochen in `ma4dgs/skeleton.py` folgt den Verbindungen, die 4DAnyone für sein Goliath40-Skelett zeichnet (`fdanyone/skeleton/keypoints.py`), ohne Fingerglieder, plus Hals–Nase und Augen-Querverbindung. Geschwindigkeitsfeld, Konfidenz und Regularisierung sind eigene Erweiterung.
+
+**Methoden und Modelle der Diagnose zur zeitlichen Konsistenz** (`scripts/diag_input_consistency.py`)
+- **RAFT**: Z. Teed und J. Deng, *RAFT: Recurrent All-Pairs Field Transforms for Optical Flow*, ECCV 2020. Implementierung und vortrainierte Gewichte `Raft_Large_Weights.DEFAULT` aus torchvision (BSD-3).
+- **Vorwärts-Rückwärts-Prüfung** des Flusses (Schwelle 0,01·(|F|² + |B|²) + 0,5): N. Sundaram, T. Brox und K. Keutzer, *Dense Point Trajectories by GPU-Accelerated Large Displacement Optical Flow*, ECCV 2010.
+- **Varianz des Laplace-Bilds als Schärfemaß**: J. L. Pech-Pacheco et al., *Diatom autofocusing in brightfield microscopy: a comparative study*, ICPR 2000.
+- **Zeitliche Gruppierung zu je 4 Frames** im Video-VAE (4n+1 Frames → n+1 Latents) laut 4DAnyone-Paper, Anhang A (Basis Wan2.2). Hier nur als Annahme für die Auswertung nach f mod 4.
+- **Quellvideo**: `conditioning/source.mkv` der 4DAnyone-Ausgabe, das Eingabevideo des Seilspringens (vermutlich der Pexels-Clip 2785536; Quelle und Lizenz noch nicht festgehalten). Umkodierung zum Vergleich mit libx264 über ffmpeg.
 
 **Daten**
 - **Neural3DV / DyNeRF**: T. Li et al., *Neural 3D Video Synthesis from Multi-view Video*, CVPR 2022 (Meta). Szene `flame_steak`.
-- **4DAnyone** (AntResearch, Apache-2.0), [ant-research/4DAnyone](https://github.com/ant-research/4DAnyone): erzeugt aus einem eigenen Video synchrone Ansichten mit Kameras (`cameras.json`, `videos/dense/`). Ausgeführt auf einem anderen Rechner; hier wird nur seine Ausgabe gelesen.
+- **4DAnyone** (AntResearch, Apache-2.0), Y. Jin, T. Xie et al., *4DAnyone: Create Anyone in 4D from a Casual Monocular Video*, arXiv 2608.20335, 2026, [ant-research/4DAnyone](https://github.com/ant-research/4DAnyone): erzeugt aus einem eigenen Video synchrone Ansichten mit Kameras (`cameras.json`, `videos/dense/`). Ausgeführt auf einem anderen Rechner; hier wird nur seine Ausgabe gelesen.
 
 **KI-Unterstützung**
 - Code und Dokumentation sind mit Unterstützung von KI entstanden (Claude Code, Anthropic). Commits mit KI-Beteiligung tragen die Zeile `Co-Authored-By: Claude`.
@@ -50,13 +61,31 @@ cd ~/masterarbeit/ma4dgs     # Python nie in ~/masterarbeit selbst starten
 | Pfad | Inhalt |
 |---|---|
 | `train.py` | eigener FreeTimeGS-Trainer (Konfiguration: `python train.py --help`) |
-| `ma4dgs/` | Datensatz (`data.py`) und 4D-Repräsentation (`model.py`) |
+| `ma4dgs/` | Datensatz (`data.py`), 4D-Repräsentation (`model.py`), Relokation (`relocation.py`), Skelett-Prior (`skeleton.py`) |
 | `scripts/` | Datenvorbereitung, Lauf-Skripte |
 | `~/masterarbeit/data/n3dv/raw/<szene>/` | Original-Videos Neural3DV (`camXX.mp4`, `poses_bounds.npy`) |
 | `~/masterarbeit/data/n3dv/<szene>_<N>f/` | vorbereitete Szene (siehe unten) |
 | `~/masterarbeit/data/4danyone/<name>/` | vorbereitete 4DAnyone-Ausgabe (siehe „4DAnyone-Ausgabe vorbereiten“) |
 | `~/masterarbeit/results/` | Trainingsläufe (TensorBoard, Checkpoints) |
 | `EXPERIMENTS.md` | Protokoll aller Läufe |
+
+## Branches und Tags
+
+Namensschema seit 2026-12-10: `<typ>/<problem>/<maßnahme>`. Typ `base/` ist die Grundlage, `experiment/` ein Versuch. Problem `fast-motion-blur` ist die Unschärfe bei schneller Bewegung, `ghost-copies` sind die zeitversetzten Kopien. Stände, die schon in `main` stecken, sind Tags. Versuche, die nicht übernommen wurden, sind Branches.
+
+| Name | Art | Früherer Name | Inhalt | In `main` |
+|---|---|---|---|---|
+| `main` | Branch | – | aktueller Stand, festes μₜ als Standard von `run_4danyone.sh` | – |
+| `base/trainer-and-4danyone-input` | Tag | Branch `4danyone-pipeline` | eigener Trainer, Auswertung, PLY-Export, Viewer, 4DAnyone-Pipeline | ja |
+| `experiment/fast-motion-blur/optical-flow-speed` | Branch | Branch `fast-motion`, Tag `ansatz1-fast-motion` | Ansatz 1: Startgeschwindigkeit aus dem optischen Fluss, Umverteilung der Gaußschen | nein |
+| `experiment/fast-motion-blur/skeleton-speed` | Tag | Branch `fast-motion-skeleton` | Ansatz 2: Geschwindigkeit aus dem 3D-Skelett, dazu Stufe 0 und Diagnosen | ja |
+| `experiment/ghost-copies/no-time-drift` | Tag | Branch `ghost-1-duration-cap` | Gegenmaßnahme 1: Zeitpunkt μₜ jeder Gaußschen fest (die Obergrenze der Dauer half nicht) | ja |
+| `experiment/ghost-copies/slow-time-drift` | Branch | Branch `ansatzB-1-time-lr` | Ansatz B1: kleinere Lernrate für μₜ | nein |
+| `experiment/ghost-copies/several-images-per-step` | Branch | Branch `ansatzB-2-batch-time` | Ansatz B2: mehrere Bilder (Kamera, Frame) pro Schritt | nein |
+| `experiment/ghost-copies/pause-unseen-gaussians` | Branch | Branch `ansatzB-3-zero-grad-adam` | Ansatz B3: Adam ändert Elemente mit Gradient 0 nicht | nein |
+| `experiment/ghost-copies/recycle-invisible-gaussians` | Branch | Branch `ansatzB-4-temporal-prune` | Ansatz B4: zeitlich unbrauchbare Gaußsche verschieben | nein |
+
+Commits und Hashes sind durch die Umbenennung unverändert. Dateien auf den Branches und in den Tags (README, `EXPERIMENTS.md`, Kommentare in Skripten) nennen noch die früheren Namen. Ergebnisse stehen in `EXPERIMENTS.md`.
 
 ## Training (eigener Trainer)
 
@@ -147,6 +176,47 @@ python scripts/view_4d.py --ckpt ~/masterarbeit/results/4danyone/<name>/ckpts/ck
 Frames (ffmpeg), Masken (BiRefNet), Punktwolke pro Frame als Visual Hull aus Masken und bekannten Kameras (statt SIFT-Triangulation), COLMAP-Modell direkt aus `cameras.json` (ohne COLMAP-Lauf).
 Die Welt wird dabei von y-oben auf z-oben gedreht: Mit exakt +y als Oben-Richtung spiegelt `similarity_from_cameras` aus gsplat/examples die Szene, statt sie zu drehen.
 Mit Masken lernt `train.py` nur den Vordergrund (`--background random|black|white`, `--lambda-mask`); `run_4danyone.sh` setzt das zusammen mit dem vollen Modell, `--test-cams` ohne Wert (alle Kameras trainieren) und `--traj-mode orbit`.
+
+**Standard von `run_4danyone.sh` seit 2026-12-09:** festes μₜ und keine 4D-Regularisierung (`--lambda-reg 0 --no-learn-times`). Das ist die Konfiguration von `ghost1/nocapf`, dem besten 4D-Lauf auf dem Seilspringen (je ein Lauf, siehe `EXPERIMENTS.md` und Abschnitt „Gegenmaßnahme 1“ unten). Bis einschließlich Commit `5f5de47` waren μₜ lernbar und die Regularisierung 1e-2; diesen alten Standard gibt `--lambda-reg 1e-2 --learn-times` zurück (spätere Argumente überschreiben frühere). `run_stage0.sh` und `run_ghost1.sh` übergeben ihn ausdrücklich, damit ihre Läufe reproduzierbar bleiben.
+
+### Skelett-Prior (eigene Erweiterung, Tag `experiment/fast-motion-blur/skeleton-speed`)
+
+4DAnyone rendert seine Skelett-Videos aus 3D-Punkten (`keypoints_3d.npy`), die es in einem versteckten Arbeitsordner neben der Ausgabe ablegt: `.<clip>.scratch-XXXXXXXX/conditioning/`. Er wird normalerweise am Ende gelöscht und bleibt nur stehen, wenn das Aufräumen scheitert. Liegt dieser `conditioning/`-Ordner in der 4DAnyone-Ausgabe (`--src`), übernimmt `prepare_4danyone.py` die Punkte nach `skeleton/` (Schritt 5; mit `--skip-frames --skip-masks --skip-hull` auch nachträglich).
+`train.py --init-velocity skeleton` startet jede Gaußsche mit der Skelett-Geschwindigkeit an ihrer Position, `--lambda-skel` zieht die gelernte Geschwindigkeit während des ganzen Trainings dorthin (Abweichung in cm pro Frame, gewichtet mit der Nähe zum Skelett). `scripts/diag_skeleton.py <result_dir> ...` vergleicht gelernte und Skelett-Geschwindigkeit und zeigt PSNR/LPIPS getrennt nach ruhiger Phase und Sprung.
+
+### Diagnosen zur schnellen Bewegung (Stufe 0)
+
+- `train.py --frame-start 45 --num-frames 31` trainiert nur ein Zeitfenster. Die Zeit bleibt auf die ganze Sequenz normiert, Lernraten, Dauern und Geschwindigkeiten bedeuten also dasselbe wie im vollen Lauf. Die Auswertung schreibt die Frame-Nummern der Sequenz. Der Viewer (`scripts/view_4d.py`) rechnet die Zeit seit 2026-12-09 genauso (gemeinsame Funktion `ma4dgs.data.time_window`) und zeigt am Regler die Frame-Nummern der Sequenz, bei diesem Beispiel also 45–75. Vorher war die Zeit bei Fensterläufen falsch: Am Rand des Fensters war das Bild fast leer.
+- `--max-duration-frames 0.4 --no-learn-times` erzwingt einen Pro-Frame-Modus: Die Dauer wird nach jedem Schritt auf 0,4 Frames begrenzt, μₜ bleibt am Frame der Initialisierung.
+- `scripts/run_stage0.sh` startet alle Läufe von Stufe 0 (Seeds, Zeitfenster, Pro-Frame-Modus) nach `~/masterarbeit/results/4danyone/st0/`.
+- `scripts/diag_input_consistency.py` misst die zeitliche Konsistenz der Eingabevideos (Warp-Residuum mit RAFT-Fluss, Schärfe, Farbe pro Frame) und vergleicht mit dem echten Quellvideo (`conditioning/source.mkv`).
+- `scripts/eval_person.py <result_dir> ...` misst PSNR und Fehler nur im Personenbereich der Testkameras (Maske um 5 px erweitert), weil der Vollbild-PSNR durch den schwarzen Hintergrund etwa 8–9 dB zu hoch liegt.
+
+### Diagnose Grundschärfe: Daten oder Trainer?
+
+- `scripts/diag_static_ref.py prepare` schreibt einen Frame einer 4DAnyone-Szene als gewöhnliche COLMAP-Szene mit schwarz hinterlegten Bildern, die gsplat `simple_trainer.py` unverändert trainiert. `eval` vergleicht danach den Personenbereich-PSNR von Trainings- und Testkameras für den gsplat-Checkpoint und optional einen statischen Lauf des eigenen Trainers. `consistent` rendert den gsplat-Checkpoint aus allen Kameras als Datensatz mit exakt passenden Ansichten (Kontrolle mit gleicher Kameraanordnung). `compare --region` stellt statische Läufe auf verschiedenen Datensätzen mit demselben Personenbereich gegenüber und schreibt beschriftete Bildausschnitte.
+- `scripts/diag_silhouettes.py <szene> --frames 10 60 --res 128 256 512` prüft ohne Training, ob Posen und Masken der Kameras zusammenpassen: Für jede Kamera wird der Visual Hull aus allen anderen berechnet und mit ihrer Maske verglichen (Deckung, Saumbreite in Pixeln, bester Bildversatz). Mehrere `--res` trennen Diskretisierung von echter Inkonsistenz.
+
+### Floater-Diagnose
+
+`scripts/diag_floaters.py <result_dir> ... --frames 10 60 --out <ordner>` misst ohne Training, wie viel Deckung eines Modells nicht zur Person gehört und woher sie kommt. Bezug ist der Visual Hull des Frames aus allen Masken, großzügig gerechnet (Masken um 3 px erweitert, 2 Kameras dürfen widersprechen). Pro Lauf und Frame:
+- 3D: Abstand jeder aktiven Gaußschen vom Hull in cm, Anteil der effektiven Opazität je Abstandsklasse, Kennwerte je Klasse (Dauer, |v|, |t − μₜ|, Opazität, Größe).
+- Bild: Renderings aus allen Kameras und aus 80 Zwischenansichten (Azimut zwischen den Kameras, Höhe zwischen den Ringen). Gemessen werden der sichtbare Anteil von Gaußschen außerhalb des Hulls (komponiert, also mit Verdeckung), die Deckung außerhalb der projizierten Hull-Silhouette bzw. der Maske, halbtransparente Pixel und die Tiefenstreuung pro Pixel.
+- Zeit (nur 4D-Läufe mit `skeleton/`): Anteil der sichtbaren Deckung von Gaußschen mit |t − μₜ| > 1 bzw. 3 Frames und deren Fehlplatzierung |(v_Skelett − v)·(t − μₜ)| gegenüber dem Skelett (`ma4dgs/skeleton.py`).
+
+Ausgabe: `summary.md`, `results.json` und Bildraster unter `bilder/` (RGB, Floater rot markiert, Tiefenstreuung, bei echten Kameras die Vorlage).
+
+### Gegenmaßnahme 1: Obergrenze der Dauer und festes μₜ (Tag `experiment/ghost-copies/no-time-drift`)
+
+`scripts/run_ghost1.sh` trainiert Varianten von `st0/noreg_s42` (Seilspringen, Test cam19 + cam40, ohne 4D-Regularisierung):
+- `--max-duration-frames` 0,4 / 0,7 / 1,0 / 1,5 / 3,0 bzw. ohne Obergrenze,
+- jeweils mit lernbarem μₜ oder mit festem μₜ (`--no-learn-times`).
+
+Danach wertet es alle fertigen Läufe mit `eval_person.py` (Frames 0–120) und `diag_floaters.py` (Frames 10, 60, 85, 110) aus. Fertige Läufe werden übersprungen.
+
+Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`):
+- **Festes μₜ:** Die zeitversetzten Kopien beim Springen verschwinden, mit und ohne Obergrenze (Gesamt-PSNR 26,5–26,65 dB gegenüber 25,23 dB).
+- **Nur Obergrenze, μₜ lernbar:** Das Ergebnis ist schlechter als ohne Obergrenze.
 
 ## Referenz: FreeTimeGsVanilla
 
