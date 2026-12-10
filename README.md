@@ -68,6 +68,24 @@ cd ~/masterarbeit/ma4dgs     # Python nie in ~/masterarbeit selbst starten
 | `~/masterarbeit/results/` | Trainingsläufe (TensorBoard, Checkpoints) |
 | `EXPERIMENTS.md` | Protokoll aller Läufe |
 
+## Branches und Tags
+
+Namensschema seit 2026-12-10: `<typ>/<problem>/<maßnahme>`. Typ `base/` ist die Grundlage, `experiment/` ein Versuch. Problem `fast-motion-blur` ist die Unschärfe bei schneller Bewegung, `ghost-copies` sind die zeitversetzten Kopien. Stände, die schon in `main` stecken, sind Tags. Versuche, die nicht übernommen wurden, sind Branches.
+
+| Name | Art | Früherer Name | Inhalt | In `main` |
+|---|---|---|---|---|
+| `main` | Branch | – | aktueller Stand, festes μₜ als Standard von `run_4danyone.sh` | – |
+| `base/trainer-and-4danyone-input` | Tag | Branch `4danyone-pipeline` | eigener Trainer, Auswertung, PLY-Export, Viewer, 4DAnyone-Pipeline | ja |
+| `experiment/fast-motion-blur/optical-flow-speed` | Branch | Branch `fast-motion`, Tag `ansatz1-fast-motion` | Ansatz 1: Startgeschwindigkeit aus dem optischen Fluss, Umverteilung der Gaußschen | nein |
+| `experiment/fast-motion-blur/skeleton-speed` | Tag | Branch `fast-motion-skeleton` | Ansatz 2: Geschwindigkeit aus dem 3D-Skelett, dazu Stufe 0 und Diagnosen | ja |
+| `experiment/ghost-copies/no-time-drift` | Tag | Branch `ghost-1-duration-cap` | Gegenmaßnahme 1: Zeitpunkt μₜ jeder Gaußschen fest (die Obergrenze der Dauer half nicht) | ja |
+| `experiment/ghost-copies/slow-time-drift` | Branch | Branch `ansatzB-1-time-lr` | Ansatz B1: kleinere Lernrate für μₜ | nein |
+| `experiment/ghost-copies/several-images-per-step` | Branch | Branch `ansatzB-2-batch-time` | Ansatz B2: mehrere Bilder (Kamera, Frame) pro Schritt | nein |
+| `experiment/ghost-copies/pause-unseen-gaussians` | Branch | Branch `ansatzB-3-zero-grad-adam` | Ansatz B3: Adam ändert Elemente mit Gradient 0 nicht | nein |
+| `experiment/ghost-copies/recycle-invisible-gaussians` | Branch | Branch `ansatzB-4-temporal-prune` | Ansatz B4: zeitlich unbrauchbare Gaußsche verschieben | nein |
+
+Commits und Hashes sind durch die Umbenennung unverändert. Dateien auf den Branches und in den Tags (README, `EXPERIMENTS.md`, Kommentare in Skripten) nennen noch die früheren Namen. Ergebnisse stehen in `EXPERIMENTS.md`.
+
 ## Training (eigener Trainer)
 
 ```bash
@@ -160,7 +178,7 @@ Mit Masken lernt `train.py` nur den Vordergrund (`--background random|black|whit
 
 **Standard von `run_4danyone.sh` seit 2026-12-09:** festes μₜ und keine 4D-Regularisierung (`--lambda-reg 0 --no-learn-times`). Das ist die Konfiguration von `ghost1/nocapf`, dem besten 4D-Lauf auf dem Seilspringen (je ein Lauf, siehe `EXPERIMENTS.md` und Abschnitt „Gegenmaßnahme 1“ unten). Bis einschließlich Commit `5f5de47` waren μₜ lernbar und die Regularisierung 1e-2; diesen alten Standard gibt `--lambda-reg 1e-2 --learn-times` zurück (spätere Argumente überschreiben frühere). `run_stage0.sh` und `run_ghost1.sh` übergeben ihn ausdrücklich, damit ihre Läufe reproduzierbar bleiben.
 
-### Skelett-Prior (eigene Erweiterung, Branch `fast-motion-skeleton`)
+### Skelett-Prior (eigene Erweiterung, Tag `experiment/fast-motion-blur/skeleton-speed`)
 
 4DAnyone rendert seine Skelett-Videos aus 3D-Punkten (`keypoints_3d.npy`), die es in einem versteckten Arbeitsordner neben der Ausgabe ablegt: `.<clip>.scratch-XXXXXXXX/conditioning/`. Er wird normalerweise am Ende gelöscht und bleibt nur stehen, wenn das Aufräumen scheitert. Liegt dieser `conditioning/`-Ordner in der 4DAnyone-Ausgabe (`--src`), übernimmt `prepare_4danyone.py` die Punkte nach `skeleton/` (Schritt 5; mit `--skip-frames --skip-masks --skip-hull` auch nachträglich).
 `train.py --init-velocity skeleton` startet jede Gaußsche mit der Skelett-Geschwindigkeit an ihrer Position, `--lambda-skel` zieht die gelernte Geschwindigkeit während des ganzen Trainings dorthin (Abweichung in cm pro Frame, gewichtet mit der Nähe zum Skelett). `scripts/diag_skeleton.py <result_dir> ...` vergleicht gelernte und Skelett-Geschwindigkeit und zeigt PSNR/LPIPS getrennt nach ruhiger Phase und Sprung.
@@ -187,7 +205,7 @@ Mit Masken lernt `train.py` nur den Vordergrund (`--background random|black|whit
 
 Ausgabe: `summary.md`, `results.json` und Bildraster unter `bilder/` (RGB, Floater rot markiert, Tiefenstreuung, bei echten Kameras die Vorlage).
 
-### Gegenmaßnahme 1: Obergrenze der Dauer und festes μₜ (Branch `ghost-1-duration-cap`)
+### Gegenmaßnahme 1: Obergrenze der Dauer und festes μₜ (Tag `experiment/ghost-copies/no-time-drift`)
 
 `scripts/run_ghost1.sh` trainiert Varianten von `st0/noreg_s42` (Seilspringen, Test cam19 + cam40, ohne 4D-Regularisierung):
 - `--max-duration-frames` 0,4 / 0,7 / 1,0 / 1,5 / 3,0 bzw. ohne Obergrenze,
