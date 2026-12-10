@@ -23,6 +23,7 @@ Alles, was von anderen stammt und hier verwendet wird:
   - `gsplat/examples/simple_trainer.py` wird für `scripts/diag_static_ref.py` unverändert als Referenz-3DGS ausgeführt (Strategien `default` und `mcmc`). Zur Auswertung lädt das Skript dessen Checkpoint mit dem COLMAP-Parser aus `gsplat/examples` und rendert mit `gsplat.rasterization`.
 - **FreeTimeGsVanilla (AGPL-3.0)**, [OpsiClear-4DGS/FreeTimeGsVanilla](https://github.com/OpsiClear-4DGS/FreeTimeGsVanilla): nur als Referenz ausgeführt und gelesen (`scripts/run_vanilla_ref.sh`), kein Code übernommen. Das Datenlayout (`images/camXX/`, `points/`) folgt seinem Format, damit beide dieselben Daten lesen.
 - **4DGS-Rekonstruktion von 4DAnyone (Apache-2.0)**, [ant-research/4DAnyone](https://github.com/ant-research/4DAnyone), Commit `9a3b3ca`, Ordner `fdanyone/reconstruction/`. Die Methode dort ist 4DGS nach Z. Yang et al., *Real-time Photorealistic Dynamic Scene Representation and Rendering with 4D Gaussian Splatting*, ICLR 2024. Nur gelesen, kein Code kopiert. Übernommen als Ansatz B, je ein Baustein pro Branch `ansatzB-*`. Auf diesem Branch:
+  - Mehrere zufällige Bilder (Kamera, Zeitpunkt) pro Schritt mit gemitteltem Loss (`train.py:224–243`, `loader.py:8–22`, Batch 4). Eigene Umsetzung in `train.py` (`--batch-size`, `Runner.image_loss`).
   - Lernrate für μₜ (`settings.py`: `time_lr` 1,6e-4 s, konstant), umgerechnet auf normierte Zeit in `scripts/run_ansatzB1.sh`.
   - Kriterium für zeitlich unbrauchbare Gaußsche, Schwelle 0,05 und Begrenzung von μₜ (`densification.py:77–108` und `175`, `settings.py`). Eigene Umsetzung in `ma4dgs/model.py` (`temporally_useless`) und `ma4dgs/relocation.py`. Dort werden solche Gaußsche gelöscht, hier bei der Relokation verschoben (eigene Anpassung an das feste Budget).
   - Adam, das Elemente mit Gradient 0 nicht verändert (`optimizer.py:24–48`, `cuda/adam.cuh`). Der Kernel ist dort laut `docs/THIRD_PARTY_NOTICES.md` aus **EasyVolcap** angepasst (`easyvolcap/utils/src/fused_adam.cu`, Commit `9e5ef5e`, MIT, 3D Vision Group, Zhejiang University). Eigene Umsetzung in PyTorch in `ma4dgs/optim.py`.
@@ -222,6 +223,20 @@ Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`):
 - **Festes μₜ:** Die zeitversetzten Kopien beim Springen verschwinden, mit und ohne Obergrenze (Gesamt-PSNR 26,5–26,65 dB gegenüber 25,23 dB).
 - **Nur Obergrenze, μₜ lernbar:** Das Ergebnis ist schlechter als ohne Obergrenze.
 
+### Ansatz B, Baustein 2: mehrere Zeitpunkte pro Schritt (Branch `ansatzB-2-batch-time`)
+
+`--batch-size B` rendert pro Schritt B zufällige Bilder (Kamera, Frame) ohne Zurücklegen, also meist von verschiedenen Zeitpunkten. Der Loss wird gemittelt, die Lernraten bleiben unverändert, wie bei 4DAnyone (dort B = 4).
+- Jedes Bild wird einzeln gerendert und zurückgerechnet (`Runner.image_loss`). Die Gradienten summieren sich zum Gradienten des Mittels.
+- Mit B = 1 verhält sich der Trainer wie bisher.
+
+`scripts/run_ansatzB2.sh` trainiert zwei Läufe:
+- `b4`: B = 4, 30.000 Schritte
+- `b1x4`: Kontrolle mit B = 1 und 120.000 Schritten, also gleich vielen Bildern. Die Zeitpläne für Relokation und SH-Grad sind pro Bild wie bei `b4`.
+
+Ergebnis (je ein Lauf, Details in `EXPERIMENTS.md`). Vergleich: `noreg_s42` 25,23 dB / LPIPS 0,109, Sprungphase 17,27 dB; festes μₜ (`nocapf`) 26,65 / 0,078, Sprungphase 19,16 dB.
+- `b4` erreicht 26,08 / 0,090, in der Sprungphase 18,12 dB. Das ist besser als noreg, aber schlechter als festes μₜ, und braucht etwa die 3-fache Rechenzeit (25 statt 8,5 min). Im Bild sind die Kopien schwächer, aber noch vorhanden.
+- `b1x4` sieht gleich viele Bilder, aber eins pro Schritt: 25,37 / 0,104, Sprungphase 17,52 dB. Das ist kaum besser als noreg. Mehr Bilder allein (69 statt 5,4 Besuche pro Bild bei 4DAnyone) erklären den Unterschied also nicht.
+- Vorbehalt: In `b1x4` macht μₜ 120.000 statt 30.000 Adam-Schritte. Der Vergleich trennt also nicht, ob `b4` wegen des Mittelns über 4 Bilder besser ist oder weil μₜ weniger Schritte macht.
 ### Ansatz B, Baustein 1: kleinere Lernrate für μₜ (Branch `ansatzB-1-time-lr`)
 
 Der Wert stammt aus der 4DGS-Rekonstruktion von 4DAnyone: `time_lr` 1,6e-4 s pro Schritt, konstant.
