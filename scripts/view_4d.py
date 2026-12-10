@@ -24,7 +24,7 @@ import viser
 import viser.transforms as vt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ma4dgs.data import Parser  # noqa: E402  (setzt auch den Pfad zu gsplat/examples)
+from ma4dgs.data import Parser, time_window  # noqa: E402  (setzt auch den Pfad zu gsplat/examples)
 from ma4dgs.model import gaussians_at  # noqa: E402
 from gsplat.rendering import rasterization  # noqa: E402
 from nerfview import CameraState, RenderTabState, Viewer, apply_float_colormap  # noqa: E402
@@ -36,7 +36,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--num-frames", type=int, default=None, help="Standard: aus data_dir des Checkpoints")
+    ap.add_argument("--num-frames", type=int, default=None,
+                    help="Frames der ganzen Sequenz, falls nicht aus data_dir lesbar (Standard: Bilder der ersten Kamera)")
     ap.add_argument("--min-temporal", type=float, default=1e-3, help="σ(t)-Schwelle wie beim Rendern")
     ap.add_argument("--start-cam", default="cam00")
     args = ap.parse_args()
@@ -48,11 +49,6 @@ def main() -> None:
     near, far = cfg.get("near_plane", 0.01), cfg.get("far_plane", 1e10)
 
     data_dir = Path(cfg["data_dir"]).expanduser()
-    F = args.num_frames
-    if F is None:
-        F = len(list((data_dir / "images" / "cam00").glob("*.png")))
-        if cfg.get("num_frames", -1) > 0:
-            F = min(F, cfg["num_frames"])
 
     # Kameras wie im Training (normalisiertes Weltsystem), nur Posen, keine Bilder
     p = Parser(str(data_dir / "frame0"), factor=1, normalize=True, test_every=10**9)
@@ -63,12 +59,22 @@ def main() -> None:
     up = -c2ws[:, :3, 1].mean(0)  # Oben = −y der Kameras (OpenCV)
     up /= np.linalg.norm(up)
     center = np.zeros(3)  # Szene ist normalisiert, Mittelpunkt im Ursprung
-    print(f"{len(splats['means']):,} Gaußsche, {F} Frames, {len(cam_names)} Kameras, Oben {np.round(up, 3)}")
+
+    # Zeit wie im Training (ma4dgs.data.time_window): Bei Läufen auf einem Zeitfenster (--frame-start)
+    # bleibt t auf die ganze Sequenz normiert. Regler und Anzeige zeigen die Frame-Nummer der Sequenz.
+    available = args.num_frames or len(list((data_dir / "images" / cam_names[0]).glob("*.png")))
+    start, F, frames_per_unit = time_window(available, cfg.get("num_frames", -1), cfg.get("frame_start"))
+    last_frame = start + F - 1
+    print(
+        f"{len(splats['means']):,} Gaußsche, {F} Frames (Sequenz-Frames {start}–{last_frame}, "
+        f"t {start / frames_per_unit:.3f}–{last_frame / frames_per_unit:.3f}), "
+        f"{len(cam_names)} Kameras, Oben {np.round(up, 3)}"
+    )
 
     server = viser.ViserServer(port=args.port, verbose=False)
     server.scene.set_up_direction(up)
 
-    state = {"frame": 0, "playing": False, "fps": 30.0, "mode": MODES[0], "active": 0}
+    state = {"frame": start, "playing": False, "fps": 30.0, "mode": MODES[0], "active": 0}
 
     def set_camera(client: viser.ClientHandle, name: str) -> None:
         i = cam_names.index(name)
@@ -84,7 +90,7 @@ def main() -> None:
 
     # --- Bedienelemente ---
     with server.gui.add_folder("Zeit"):
-        frame_slider = server.gui.add_slider("Frame", min=0, max=F - 1, step=1, initial_value=0)
+        frame_slider = server.gui.add_slider("Frame", min=start, max=last_frame, step=1, initial_value=start)
         play_cb = server.gui.add_checkbox("Abspielen", initial_value=False)
         fps_slider = server.gui.add_slider("FPS", min=1, max=60, step=1, initial_value=30)
     with server.gui.add_folder("Kamera"):
@@ -95,7 +101,7 @@ def main() -> None:
         stats_md = server.gui.add_markdown("")
 
     def update_stats() -> None:
-        t = state["frame"] / max(F - 1, 1)
+        t = state["frame"] / frames_per_unit
         stats_md.content = f"t = {t:.3f}  \naktiv: {state['active']:,} / {len(splats['means']):,}"
 
     @frame_slider.on_update
@@ -134,9 +140,14 @@ def main() -> None:
     @torch.no_grad()
     def render_fn(camera_state: CameraState, rts: RenderTabState) -> np.ndarray:
         W, H = (rts.render_width, rts.render_height) if rts.preview_render else (rts.viewer_width, rts.viewer_height)
+        # Ein Browser-Tab ohne Fläche (z. B. im Hintergrund) fordert 0 Pixel an. gsplat bricht dann mit
+        # SIGFPE ab (Division durch 0) und beendet den ganzen Viewer (beobachtet am 02.12.2026).
+        if W < 1 or H < 1:
+            print(f"Bildgröße {W}×{H} angefordert, leeres Bild zurückgegeben", flush=True)
+            return np.zeros((max(H, 1), max(W, 1), 3), dtype=np.float32)
         c2w = torch.from_numpy(camera_state.c2w).float().to(device)
         K = torch.from_numpy(camera_state.get_K((W, H))).float().to(device)
-        t = state["frame"] / max(F - 1, 1)
+        t = state["frame"] / frames_per_unit
         g, mask = gaussians_at(splats, t, args.min_temporal)
         state["active"] = int(mask.sum())
         update_stats()
@@ -167,7 +178,7 @@ def main() -> None:
         while True:
             if state["playing"] and time.time() - last >= 1.0 / state["fps"]:
                 last = time.time()
-                frame_slider.value = (state["frame"] + 1) % F  # löst on_update + rerender aus
+                frame_slider.value = start + (state["frame"] - start + 1) % F  # löst on_update + rerender aus
             time.sleep(0.005)
     except KeyboardInterrupt:
         print("Viewer beendet.")

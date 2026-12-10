@@ -19,10 +19,15 @@
 #   --frame-start 45 --num-frames 31   nur ein Zeitfenster trainieren (Zeit auf die ganze Sequenz normiert)
 #   --max-duration-frames 0.4          Dauer s nach oben begrenzen (in Frames)
 #   --no-learn-times                   μₜ fest auf den Frame der Initialisierung
-# Ansatz B, Baustein 2 (Branch ansatzB-2-batch-time), übernommen aus der 4DGS-Rekonstruktion
+# Ansatz B, Baustein 4 (Branch ansatzB-4-temporal-prune), Kriterium aus der 4DGS-Rekonstruktion
 # von 4DAnyone (ant-research/4DAnyone, Apache-2.0, Commit 9a3b3ca,
-# fdanyone/reconstruction/train.py:224–243 und loader.py:8–22; dort Batch 4):
-#   --batch-size 4                     mehrere zufällige Bilder (Kamera, Frame) pro Schritt
+# fdanyone/reconstruction/densification.py:77–108 und 175; dort Löschen statt Relokation):
+#   --reloc-temporal 0.05              zeitlich unbrauchbare Gaußsche bei der Relokation als tot
+#                                      behandeln, μₜ danach auf [−1, F] Frames begrenzen
+# Ansatz B, Baustein 3 (Branch ansatzB-3-zero-grad-adam), Semantik aus der 4DGS-Rekonstruktion
+# von 4DAnyone (ant-research/4DAnyone, Apache-2.0, Commit 9a3b3ca,
+# fdanyone/reconstruction/optimizer.py:24–48; eigene Umsetzung in ma4dgs/optim.py):
+#   --zero-grad-adam                   Adam ändert Elemente mit Gradient 0 nicht (Wert und Momente)
 #
 # Aufruf:
 #   python train.py --data-dir ~/masterarbeit/data/n3dv/flame_steak_50f \
@@ -49,7 +54,15 @@ from torchmetrics.image import PeakSignalNoiseRatio, StructuralSimilarityIndexMe
 from torchmetrics.image.lpip import LearnedPerceptualImagePatchSimilarity
 
 from ma4dgs.data import MultiViewVideo
+from ma4dgs.model import (
+    gaussians_at,
+    init_from_frames,
+    knn_velocities,
+    temporal_opacity,
+    temporally_useless,
+)
 from ma4dgs.model import gaussians_at, init_from_frames, knn_velocities, temporal_opacity
+from ma4dgs.optim import ZeroGradFrozenAdam
 from ma4dgs.relocation import Relocator
 from ma4dgs.skeleton import SkeletonPrior
 from datasets.traj import focus_point_fn, viewmatrix  # gsplat/examples
@@ -86,6 +99,11 @@ class Config:
     keyframe_step: int = 1
     # Anfangsdauer s in normierter Zeit; None = 2 × Keyframe-Abstand
     init_duration: Optional[float] = None
+    # Untergrenze der Dauer s in Frames (0 = keine). Wird nach jedem Schritt
+    # durch Klemmen von log s erzwungen (Vanilla: min 0.02 normiert ≈ 2,4
+    # Frames). Ohne Untergrenze weicht das Modell bei schneller Bewegung in
+    # „3DGS pro Frame“ aus (s ≈ 1,4 Frames, v → 0) statt v zu lernen.
+    min_duration_frames: float = 0.0
     init_opacity: float = 0.1
     init_scale: float = 1.0
     sh_degree: int = 3
@@ -104,8 +122,15 @@ class Config:
     # Velocity-Annealing (Abschnitt 3.2): lr(p) = lr₀^(1−p) · lr₁^p, p = step / max_steps.
     # None = konstant velocities_lr. Endwert nennt das Paper nicht.
     velocities_lr_final: Optional[float] = None
+    # Ansatz B3 (aus 4DAnyone): Adam, das Elemente mit Gradient genau 0 nicht verändert
+    # (weder Wert noch Momente), ma4dgs/optim.py. False = torch.optim.Adam (fused) wie bisher.
+    zero_grad_adam: bool = False
     # Geschwindigkeit optimieren (False = statische Gaußsche, nur zeitlich begrenzt)
     learn_velocity: bool = True
+    # Anfangsgeschwindigkeit: 0 oder k-NN-Zuordnung zum nächsten Keyframe
+    # knn_centroid: kNN nach Ausgleich der Schwerpunktverschiebung (siehe knn_velocities)
+    # file: points/velocities_frameNNNNNN.npy aus optischem Fluss (scripts/estimate_velocities.py)
+    init_velocity: Literal["zero", "knn", "knn_centroid", "file"] = "zero"
     # μₜ optimieren (False = jede Gaußsche bleibt am Frame ihrer Initialisierung bzw.
     # am Frame der Gaußschen, von der sie bei der Relokation kopiert wurde)
     learn_times: bool = True
@@ -140,6 +165,23 @@ class Config:
     reloc_min_opacity: float = 5e-3
     reloc_lambda_grad: float = 0.5
     reloc_lambda_opa: float = 0.5
+    # Ansatz B4 (aus 4DAnyone): Bei jeder Relokation zählen zusätzlich Gaußsche als tot, deren
+    # σ(t) am trainierten Frame vor und nach μₜ jeweils unter diesem Wert liegt (oder
+    # σ(t)·Opazität < 1e-4), ma4dgs.model.temporally_useless. Danach wird μₜ auf
+    # [erster Frame − 1, letzter Frame + 1] begrenzt. 0 = aus. 4DAnyone: 0,05. Wirkt nur mit
+    # --relocate und nur im Relokations-Zeitplan (4DAnyone löscht bis zum Ende).
+    reloc_temporal: float = 0.0
+    # Gaußsche, die zeitlich ganz außerhalb der Sequenz liegen (nie gerendert,
+    # kein Gradient), ebenfalls als tot behandeln und verschieben
+    reloc_outside_dead: bool = False
+    # Obergrenze des Anteils der pro Runde verschobenen Gaußschen (1.0 = alle toten)
+    reloc_max_frac: float = 1.0
+    # Zielwahl der Relokation zeitlich gewichten: Score × (Bildfehler des Frames
+    # bei μₜ / mittlerer Bildfehler)^reloc_time_power. Der Fehler pro Frame ist
+    # ein gleitender Mittelwert (EMA) des Bildlosses der Trainingsschritte.
+    reloc_time_weight: bool = False
+    reloc_time_power: float = 1.0
+    reloc_err_ema: float = 0.1
 
     # Rendering-Loss (Gl. 5): λ_img·L_img + λ_ssim·(1 − SSIM) + λ_perc·LPIPS
     img_loss: Literal["l1", "l2"] = "l1"
@@ -203,6 +245,10 @@ class Runner:
             self.init_duration = cfg.init_duration
         # Geschwindigkeit pro normierter Zeiteinheit -> cm pro Frame
         self.v_to_cm = 100.0 / (self.data.frames_per_unit * self.data.meter)
+        # Zeiten der trainierten Frames und Grenzen für μₜ (Ansatz B4)
+        self.frame_times = torch.tensor(self.data.times, dtype=torch.float32, device=self.device)
+        self.time_min = float(self.data.times[0]) - 1.0 / self.data.frames_per_unit
+        self.time_max = float(self.data.times[-1]) + 1.0 / self.data.frames_per_unit
         self.log_s_max = (
             math.log(cfg.max_duration_frames / self.data.frames_per_unit)
             if cfg.max_duration_frames > 0
@@ -231,6 +277,13 @@ class Runner:
             init_opacity=cfg.init_opacity,
             init_scale=cfg.init_scale,
             sh_degree=cfg.sh_degree,
+            velocities=(
+                [self.data.frame_velocities(f) for f in keyframes]
+                if cfg.init_velocity == "file"
+                else knn_velocities(frames, cfg.knn_k, align_centroid=cfg.init_velocity == "knn_centroid")
+                if cfg.init_velocity != "zero"
+                else None
+            ),
             velocities=velocities,
         )
         self.splats = torch.nn.ParameterDict(
@@ -253,6 +306,10 @@ class Runner:
                 lambda_grad=cfg.reloc_lambda_grad,
                 lambda_opa=cfg.reloc_lambda_opa,
                 min_opacity=cfg.reloc_min_opacity,
+                time_range=(float(self.data.times[0]), float(self.data.times[-1]))
+                if cfg.reloc_outside_dead
+                else None,
+                max_frac=cfg.reloc_max_frac,
             )
             if cfg.relocate
             else None
@@ -269,12 +326,14 @@ class Runner:
             "durations": cfg.durations_lr,
             "velocities": cfg.velocities_lr,
         }
+        def make_optimizer(name: str, lr: float) -> torch.optim.Optimizer:
+            groups = [{"params": self.splats[name], "lr": lr, "name": name}]
+            if cfg.zero_grad_adam:
+                return ZeroGradFrozenAdam(groups, lr=lr, eps=1e-15)
+            return torch.optim.Adam(groups, eps=1e-15, fused=True)
+
         self.optimizers = {
-            name: torch.optim.Adam(
-                [{"params": self.splats[name], "lr": lr, "name": name}],
-                eps=1e-15,
-                fused=True,
-            )
+            name: make_optimizer(name, lr)
             for name, lr in lrs.items()
             if self.splats[name].requires_grad
         }
@@ -400,6 +459,16 @@ class Runner:
         )
         items = self.data.train_items
         rng = np.random.default_rng(cfg.seed)
+        log_s_min = (
+            math.log(cfg.min_duration_frames / max(self.data.num_frames - 1, 1))
+            if cfg.min_duration_frames > 0
+            else None
+        )
+        if log_s_min is not None:
+            with torch.no_grad():
+                self.splats["durations"].clamp_(min=log_s_min)
+        # Bildfehler pro Frame (EMA), NaN = noch nicht gesehen
+        frame_err = torch.full((self.data.num_frames,), float("nan"), device=self.device)
 
         torch.cuda.reset_peak_memory_stats()
         tic = time.time()
@@ -419,23 +488,49 @@ class Runner:
             if cfg.batch_size == 1:
                 picks = [rng.integers(len(items))]
             else:
-                picks = rng.choice(len(items), size=cfg.batch_size, replace=False)
-            logs = defaultdict(float)  # Mittel der Loss-Terme über den Batch (für TensorBoard)
-            for pick in picks:
-                cam, frame = items[pick]
-                loss, terms, info, mask = self.image_loss(cam, frame, sh_degree, step)
-                (loss / cfg.batch_size).backward()
-                visible_sum += int(mask.sum())
-                if self.relocator is not None:
-                    self.relocator.accumulate(info, mask)
-                logs["loss"] = logs["loss"] + loss.detach() / cfg.batch_size
-                for k, v in terms.items():
-                    logs[k] = logs[k] + v / cfg.batch_size
+                imgloss = torch.nn.functional.mse_loss(colors, pixels)
+            ssimloss = ssim_loss(colors.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2))
+            if cfg.reloc_time_weight:
+                e = imgloss.detach()
+                frame_err[frame] = e if torch.isnan(frame_err[frame]) else (1 - cfg.reloc_err_ema) * frame_err[frame] + cfg.reloc_err_ema * e
+            loss = cfg.lambda_img * imgloss + cfg.lambda_ssim * ssimloss
+            if cfg.lambda_perc > 0:
+                lpipsloss = self.lpips(
+                    colors.clamp(0, 1).permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2)
+                )
+                loss = loss + cfg.lambda_perc * lpipsloss
+            maskloss = None
+            if cfg.lambda_mask > 0:
+                maskloss = (alphas - fg).abs().mean()
+                loss = loss + cfg.lambda_mask * maskloss
+            regloss = None
+            if cfg.lambda_reg > 0 and step < cfg.reg_until:
+                # Gl. 6: Basis-Opazität, gewichtet mit sg[σ(t)], gemittelt über alle N
+                temp = temporal_opacity(self.splats, t).detach()
+                regloss = (torch.sigmoid(self.splats["opacities"]) * temp).mean()
+                loss = loss + cfg.lambda_reg * regloss
+            skelloss = None
+            if cfg.lambda_skel > 0:
+                v = self.splats["velocities"][mask]
+                with torch.no_grad():
+                    x = self.splats["means"][mask] + v * (t - self.splats["times"][mask])
+                    v_skel, conf = self.skeleton.query(x, t)
+                    w = conf * temporal_opacity(self.splats, t)[mask]
+                diff = (v - v_skel).norm(dim=-1) * self.v_to_cm
+                skelloss = (w * diff).sum() / w.sum().clamp_min(1e-8)
+                loss = loss + cfg.lambda_skel * skelloss
+            loss.backward()
+
+            if self.relocator is not None:
+                self.relocator.accumulate(info, mask)
 
             for opt in self.optimizers.values():
                 opt.step()
                 opt.zero_grad(set_to_none=True)
             scheduler.step()
+            if log_s_min is not None:
+                with torch.no_grad():
+                    self.splats["durations"].clamp_(min=log_s_min)
             if self.log_s_max is not None:
                 with torch.no_grad():
                     self.splats["durations"].clamp_(max=self.log_s_max)
@@ -445,8 +540,28 @@ class Runner:
                 and cfg.reloc_start <= step + 1 <= cfg.reloc_stop
                 and (step + 1) % cfg.reloc_every == 0
             ):
-                n_reloc = self.relocator.step(self.splats, self.optimizers)
+                extra_dead = None
+                if cfg.reloc_temporal > 0:
+                    # Ansatz B4: zeitlich unbrauchbare Gaußsche zusätzlich verschieben
+                    extra_dead = temporally_useless(self.splats, self.frame_times, cfg.reloc_temporal)
+                    self.writer.add_scalar("gauss/temporal_useless", int(extra_dead.sum()), step)
+                n_reloc = self.relocator.step(self.splats, self.optimizers, extra_dead=extra_dead)
                 self.writer.add_scalar("gauss/relocated", n_reloc, step)
+                if cfg.reloc_temporal > 0:
+                    # μₜ auf [erster Frame − 1, letzter Frame + 1] begrenzen (wie 4DAnyone
+                    # densification.py:175 nach jeder Änderung; dort asymmetrisch −1 / +2 Frames)
+                    with torch.no_grad():
+                        self.splats["times"].clamp_(self.time_min, self.time_max)
+                target_weight = None
+                if cfg.reloc_time_weight:
+                    err = torch.nan_to_num(frame_err, nan=float(torch.nanmean(frame_err)))
+                    err = err / err.mean()
+                    fr = (self.splats["times"].detach().squeeze(-1).clamp(0, 1) * (self.data.num_frames - 1)).round().long()
+                    target_weight = err[fr] ** cfg.reloc_time_power
+                    self.writer.add_scalar("reloc/frame_err_max_over_min", (err.max() / err.min()).item(), step)
+                n_reloc = self.relocator.step(self.splats, self.optimizers, target_weight=target_weight)
+                self.writer.add_scalar("gauss/relocated", n_reloc, step)
+                self.writer.add_scalar("gauss/relocated_outside_time", self.relocator.n_dead_time, step)
 
             if step % cfg.tb_every == 0:
                 pbar.set_description(f"loss={float(logs['loss']):.3f} sh={sh_degree} sichtbar={int(mask.sum())}")

@@ -29,6 +29,9 @@ DATA=~/masterarbeit/data/4danyone/48Views
 OUT=~/masterarbeit/results/4danyone/ghost1
 REF=~/masterarbeit/results/4danyone/st0
 TEST="--test-cams cam19 cam40"
+# Standard von run_4danyone.sh zur Zeit dieser Läufe (bis 5f5de47): μₜ lernbar. Seitdem ist dort μₜ
+# fest; das hier hält die Läufe reproduzierbar, --no-learn-times in $args überschreibt es.
+OLD_DEFAULT="--lambda-reg 1e-2 --learn-times"
 NOREG="--lambda-reg 0"
 
 declare -A RUNS=(
@@ -57,7 +60,7 @@ for name in "${ORDER[@]}"; do
   fi
   echo "== $name ($(date +%H:%M)): $args"
   # shellcheck disable=SC2086
-  bash scripts/run_4danyone.sh "$DATA" "$OUT/$name" $TEST $NOREG $args > /dev/null 2>&1 \
+  bash scripts/run_4danyone.sh "$DATA" "$OUT/$name" $OLD_DEFAULT $TEST $NOREG $args > /dev/null 2>&1 \
     || echo "!! $name fehlgeschlagen, siehe $OUT/$name/train.log"
   grep -h "^PSNR" "$OUT/$name/train.log" | tail -1
 done
