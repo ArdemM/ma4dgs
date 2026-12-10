@@ -19,6 +19,10 @@
 #   --frame-start 45 --num-frames 31   nur ein Zeitfenster trainieren (Zeit auf die ganze Sequenz normiert)
 #   --max-duration-frames 0.4          Dauer s nach oben begrenzen (in Frames)
 #   --no-learn-times                   μₜ fest auf den Frame der Initialisierung
+# Ansatz B, Baustein 3 (Branch ansatzB-3-zero-grad-adam), Semantik aus der 4DGS-Rekonstruktion
+# von 4DAnyone (ant-research/4DAnyone, Apache-2.0, Commit 9a3b3ca,
+# fdanyone/reconstruction/optimizer.py:24–48; eigene Umsetzung in ma4dgs/optim.py):
+#   --zero-grad-adam                   Adam ändert Elemente mit Gradient 0 nicht (Wert und Momente)
 #
 # Aufruf:
 #   python train.py --data-dir ~/masterarbeit/data/n3dv/flame_steak_50f \
@@ -46,6 +50,7 @@ from torchmetrics.image.lpip import LearnedPerceptualImagePatchSimilarity
 
 from ma4dgs.data import MultiViewVideo
 from ma4dgs.model import gaussians_at, init_from_frames, knn_velocities, temporal_opacity
+from ma4dgs.optim import ZeroGradFrozenAdam
 from ma4dgs.relocation import Relocator
 from ma4dgs.skeleton import SkeletonPrior
 from datasets.traj import focus_point_fn, viewmatrix  # gsplat/examples
@@ -100,6 +105,9 @@ class Config:
     # Velocity-Annealing (Abschnitt 3.2): lr(p) = lr₀^(1−p) · lr₁^p, p = step / max_steps.
     # None = konstant velocities_lr. Endwert nennt das Paper nicht.
     velocities_lr_final: Optional[float] = None
+    # Ansatz B3 (aus 4DAnyone): Adam, das Elemente mit Gradient genau 0 nicht verändert
+    # (weder Wert noch Momente), ma4dgs/optim.py. False = torch.optim.Adam (fused) wie bisher.
+    zero_grad_adam: bool = False
     # Geschwindigkeit optimieren (False = statische Gaußsche, nur zeitlich begrenzt)
     learn_velocity: bool = True
     # Anfangsgeschwindigkeit: 0 oder k-NN-Zuordnung zum nächsten Keyframe
@@ -291,12 +299,14 @@ class Runner:
             "durations": cfg.durations_lr,
             "velocities": cfg.velocities_lr,
         }
+        def make_optimizer(name: str, lr: float) -> torch.optim.Optimizer:
+            groups = [{"params": self.splats[name], "lr": lr, "name": name}]
+            if cfg.zero_grad_adam:
+                return ZeroGradFrozenAdam(groups, lr=lr, eps=1e-15)
+            return torch.optim.Adam(groups, eps=1e-15, fused=True)
+
         self.optimizers = {
-            name: torch.optim.Adam(
-                [{"params": self.splats[name], "lr": lr, "name": name}],
-                eps=1e-15,
-                fused=True,
-            )
+            name: make_optimizer(name, lr)
             for name, lr in lrs.items()
             if self.splats[name].requires_grad
         }
