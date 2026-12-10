@@ -35,6 +35,25 @@ from datasets.colmap import Parser  # noqa: E402
 from datasets.normalize import transform_points  # noqa: E402
 
 
+def time_window(available: int, num_frames: int = -1, frame_start: Optional[int] = None) -> Tuple[int, int, int]:
+    """Zeitfenster und Zeitnormierung, gemeinsam für Training (MultiViewVideo) und Viewer.
+
+    frame_start = None lädt die ersten num_frames Frames und normiert die Zeit auf sie. Mit
+    frame_start werden die Frames frame_start … frame_start + num_frames − 1 geladen, die Zeit
+    bleibt aber auf die ganze Sequenz normiert, damit Lernraten, Dauern und Geschwindigkeiten
+    dieselbe Bedeutung haben wie im vollen Lauf.
+
+    Rückgabe (erster Frame, Anzahl Frames F, Frame-Abstände pro normierter Zeiteinheit).
+    Frame i der Sequenz liegt bei t = i / frames_per_unit.
+    """
+    start = frame_start or 0
+    remaining = available - start
+    assert remaining > 0, f"frame_start {start} ≥ {available} Frames"
+    F = remaining if num_frames <= 0 else min(num_frames, remaining)
+    frames_per_unit = max((F if frame_start is None else available) - 1, 1)
+    return start, F, frames_per_unit
+
+
 class MultiViewVideo:
     def __init__(
         self,
@@ -66,18 +85,10 @@ class MultiViewVideo:
         self.scene_scale = float(parser.scene_scale)
 
         available = len(list((self.scene_dir / "images" / self.cam_names[0]).glob("*.png")))
-        # Zeitfenster: frame_start = None lädt die ersten num_frames Frames und normiert
-        # die Zeit auf sie. Mit frame_start werden die Frames frame_start … frame_start +
-        # num_frames − 1 geladen, die Zeit bleibt aber auf die ganze Sequenz normiert, damit
-        # Lernraten, Dauern und Geschwindigkeiten dieselbe Bedeutung haben wie im vollen Lauf.
-        # Lokale Indizes 0 … F − 1, Dateinummer = frame_start + Index.
-        self.frame_start = frame_start or 0
-        remaining = available - self.frame_start
-        assert remaining > 0, f"frame_start {self.frame_start} ≥ {available} Frames"
-        self.num_frames = remaining if num_frames <= 0 else min(num_frames, remaining)
+        # Zeitfenster (siehe time_window). Lokale Indizes 0 … F − 1, Dateinummer = frame_start + Index.
+        # frames_per_unit: Frame-Abstände pro normierter Zeiteinheit (Umrechnung Zeit ↔ Frames)
+        self.frame_start, self.num_frames, self.frames_per_unit = time_window(available, num_frames, frame_start)
         F = self.num_frames
-        # Frame-Abstände pro normierter Zeiteinheit (Umrechnung Zeit ↔ Frames)
-        self.frames_per_unit = max((F if frame_start is None else available) - 1, 1)
         # Normierte Zeit, erster Frame der Sequenz 0, letzter 1
         self.times = (self.frame_start + np.arange(F)) / self.frames_per_unit
 

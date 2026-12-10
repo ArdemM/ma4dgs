@@ -20,6 +20,9 @@ HULLALL=~/masterarbeit/data/4danyone/48Views_hullall
 OUT=~/masterarbeit/results/4danyone/st0
 
 TEST="--test-cams cam19 cam40"
+# Standard von run_4danyone.sh zur Zeit dieser Läufe (bis 5f5de47). Seitdem ist dort μₜ fest und
+# die 4D-Regularisierung aus; die Werte hier halten die Läufe reproduzierbar, $args überschreibt sie.
+OLD_DEFAULT="--lambda-reg 1e-2 --learn-times"
 NOREG="--lambda-reg 0"
 SKELC="--init-velocity skeleton --lambda-skel 0.1 --lambda-reg 0"
 WIN="--frame-start 45 --num-frames 31 --no-render-traj"
@@ -53,7 +56,7 @@ for name in "${ORDER[@]}"; do
   fi
   echo "== $name ($(date +%H:%M)): $args"
   # shellcheck disable=SC2086
-  bash "$REPO/scripts/run_4danyone.sh" "$data" "$OUT/$name" $TEST $args > /dev/null 2>&1 \
+  bash "$REPO/scripts/run_4danyone.sh" "$data" "$OUT/$name" $OLD_DEFAULT $TEST $args > /dev/null 2>&1 \
     || echo "!! $name fehlgeschlagen, siehe $OUT/$name/train.log"
   grep -h "^PSNR" "$OUT/$name/train.log" | tail -1
 done

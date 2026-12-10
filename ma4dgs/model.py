@@ -23,13 +23,21 @@ from utils import knn, rgb_to_sh  # gsplat/examples/utils.py
 
 
 def knn_velocities(
-    frames: List[Tuple[np.ndarray, np.ndarray, float]], k: int = 3
+    frames: List[Tuple[np.ndarray, np.ndarray, float]], k: int = 3, align_centroid: bool = False
 ) -> List[np.ndarray]:
     """Geschwindigkeit pro Punkt aus k-NN-Zuordnung zum nächsten Keyframe (Abschnitt 3.2).
 
     v = (Mittel der k nächsten Nachbarn im nächsten Keyframe − p) / Δt.
     Der letzte Keyframe nimmt die Rückwärtsdifferenz zum vorherigen.
     Rückgabe: eine Liste [M, 3] pro Keyframe (Weltkoordinaten pro Zeiteinheit).
+
+    align_centroid: Vor der Zuordnung die Punktwolke um die Schwerpunkt-
+    verschiebung zum nächsten Keyframe versetzen und diese zur Geschwindigkeit
+    addieren. Grund: Bei Bewegung entlang der eigenen Oberfläche (Körper
+    springt nach oben, Rumpf und Beine sind senkrechte Flächen) findet die
+    Nächste-Nachbar-Zuordnung den Punkt *auf derselben Fläche* und
+    unterschätzt die Bewegung stark (Seilspringen: Schwerpunkt 4 cm/Frame,
+    kNN-Fluss 0,3 cm/Frame). Die globale Verschiebung wird so vorab erfasst.
     """
     from sklearn.neighbors import NearestNeighbors
 
@@ -39,8 +47,9 @@ def knn_velocities(
     for i, (pts, _, t) in enumerate(frames):
         j = i + 1 if i + 1 < len(frames) else i - 1
         other, _, t_other = frames[j]
+        shift = (other.mean(axis=0) - pts.mean(axis=0)) if align_centroid else np.zeros(3)
         nn = NearestNeighbors(n_neighbors=k).fit(other)
-        _, idx = nn.kneighbors(pts)
+        _, idx = nn.kneighbors(pts + shift)
         target = other[idx].mean(axis=1)  # [M, 3]
         vels.append(((target - pts) / (t_other - t)).astype(np.float32))
     return vels
@@ -99,6 +108,41 @@ def temporal_opacity(splats: Dict[str, Tensor], t: float) -> Tensor:
     s = torch.exp(splats["durations"]).squeeze(-1)
     dt = t - splats["times"].squeeze(-1)
     return torch.exp(-0.5 * (dt / s) ** 2)
+
+
+@torch.no_grad()
+def temporally_useless(
+    splats: Dict[str, Tensor],
+    frame_times: Tensor,
+    threshold: float,
+    discard_opacity: float = 1e-4,
+) -> Tensor:
+    """Gaußsche, die keinen trainierten Frame nennenswert erreichen (Ansatz B, Baustein 4).
+
+    Kriterium aus der 4DGS-Rekonstruktion von 4DAnyone (ant-research/4DAnyone, Apache-2.0,
+    Commit 9a3b3ca, fdanyone/reconstruction/densification.py:77–86, dort mit
+    marginal_threshold 0,05 und discard_opacity 1e-4): σ(t) wird am trainierten Frame direkt
+    vor und direkt nach μₜ ausgewertet. Unbrauchbar ist eine Gaußsche, wenn beide Werte unter
+    threshold liegen oder beide Werte · Opazität unter discard_opacity.
+
+    Eigene Umsetzung. Abweichung: Beide Nachbarframes werden auf die trainierten Frames
+    begrenzt (bei 4DAnyone nur der vordere nach unten und der hintere nach oben).
+    frame_times: normierte Zeiten der trainierten Frames, aufsteigend, gleicher Abstand.
+    Rückgabe: Maske [N] (bool).
+    """
+    F = len(frame_times)
+    mu = splats["times"].squeeze(-1)
+    s = torch.exp(splats["durations"]).squeeze(-1)
+    step = (frame_times[1] - frame_times[0]) if F > 1 else frame_times.new_tensor(1.0)
+    k = torch.floor((mu - frame_times[0]) / step).long()
+    before = frame_times[k.clamp(0, F - 1)]
+    after = frame_times[(k + 1).clamp(0, F - 1)]
+    w_before = torch.exp(-0.5 * ((before - mu) / s) ** 2)
+    w_after = torch.exp(-0.5 * ((after - mu) / s) ** 2)
+    opa = torch.sigmoid(splats["opacities"])
+    weak = (w_before < threshold) & (w_after < threshold)
+    faint = (w_before * opa < discard_opacity) & (w_after * opa < discard_opacity)
+    return weak | faint
 
 
 def gaussians_at(
